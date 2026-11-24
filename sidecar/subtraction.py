@@ -611,6 +611,7 @@ class Pipeline:
         sfft_kwargs=None,
         pre_smooth_sigma=None,
         keep_real_bogus_3ch_inputs=False,
+        diff_pattern=None,
     ):
         """Subtraction pipeline object.  Initialize and then run to produce subtracted image.
 
@@ -657,6 +658,9 @@ class Pipeline:
             any cross-convolution) in memory, as ``real_bogus_science`` and ``real_bogus_template`` (float32),
             default=False.  These are the science and template channels of the 3-channel real/bogus classifier.
             Template pixels without coverage are NaN.
+        diff_pattern: str or None
+            Explicit product identifier for path-based inputs. If None, retain
+            the detector-based product naming convention.
         """
         self.keep_real_bogus_3ch_inputs = keep_real_bogus_3ch_inputs
         self.real_bogus_science = None
@@ -701,7 +705,7 @@ class Pipeline:
         if template_observation_id is not None:
             self.template_image.observation_id = template_observation_id
 
-        self.diff_pattern = (
+        self.diff_pattern = diff_pattern if diff_pattern is not None else (
             f"{self.science_image.band}_{self.science_image.observation_id}_{self.science_image.sca}"
             f"_-_{self.template_image.band}_{self.template_image.observation_id}_{self.template_image.sca}"
         )
