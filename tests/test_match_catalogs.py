@@ -105,7 +105,11 @@ def test_min_pixel_separation_keeps_separated_positions():
 
 
 @pytest.mark.parametrize("product", ["simple_diff", "score"])
-def test_pipeline_cuts_are_applied_before_matching(tmp_path, product):
+@pytest.mark.parametrize(
+    ("use_moments", "moment_size", "retained"),
+    [(False, 0.4, True), (True, 0.4, False), (True, np.nan, False), (True, 1.0, True)],
+)
+def test_pipeline_cuts_are_applied_before_matching(tmp_path, product, use_moments, moment_size, retained):
     from roman_datamodels import dqflags
 
     n = 9
@@ -142,6 +146,8 @@ def test_pipeline_cuts_are_applied_before_matching(tmp_path, product):
     table["science_square_1_over_3"][6] = 0.8
     table["science_square_peak_3_over_3"][6] = 0.8
     table["template_square_3_snr"][8] = np.nan
+    table[f"{product}_moment_T"] = [1.0] * 8 + [moment_size]
+    table[f"{product}_moment_e"] = np.full(n, 0.1)
     paths = [tmp_path / "a.parquet", tmp_path / "b.parquet"]
     write_catalog(table, paths[0])
     table[f"{product}_aper_r3_snr"][0] = 6
@@ -151,15 +157,54 @@ def test_pipeline_cuts_are_applied_before_matching(tmp_path, product):
     matched = match_catalog_files(
         paths, output, min_matches=2, output_format="parquet", pipeline_cuts=product, star_catalog=stars,
         max_peak_centroid_distance=None,
+        moment_options={"reference_size": 1.0, "min_size_ratio": 0.7} if use_moments else None,
     )
-    assert sorted(matched["ra"]) == pytest.approx([18.0])
-    assert sorted(read_catalog(output)["ra"]) == pytest.approx([18.0])
-    assert list(matched["n_match"]) == [2]
+    expected_ra = [18.0] if retained else []
+    assert sorted(matched["ra"]) == pytest.approx(expected_ra)
+    assert sorted(read_catalog(output)["ra"]) == pytest.approx(expected_ra)
+    assert list(matched["n_match"]) == ([2] if retained else [])
 
 
 def test_pipeline_cuts_require_star_catalog(tmp_path):
     with pytest.raises(ValueError, match="star_catalog is required"):
         match_catalog_files([], tmp_path / "matched.ecsv", pipeline_cuts="simple_diff")
+    with pytest.raises(ValueError, match="moment_options requires pipeline_cuts"):
+        match_catalog_files([], tmp_path / "matched.ecsv", moment_options={"reference_size": 1.0})
+
+
+def test_moment_cli_options_are_forwarded(monkeypatch, tmp_path):
+    from sidecar import match_catalogs as module
+    from sidecar import star_retrieval
+
+    calls = []
+    monkeypatch.setattr(star_retrieval, "read_star_catalog", lambda path: Table())
+    monkeypatch.setattr(module, "match_catalog_files", lambda *args, **kwargs: calls.append(kwargs) or Table())
+    monkeypatch.setattr(
+        sys, "argv",
+        [
+            "match_catalogs", "input.parquet", "-o", str(tmp_path / "matched.ecsv"),
+            "--pipeline-cuts", "simple_diff", "--star-catalog", "stars.parquet",
+            "--moment-reference-size", "1.0", "--moment-min-size-ratio", "0.7",
+            "--moment-max-size-ratio", "3", "--moment-max-ellipticity", "0.3", "--moment-min-snr", "5",
+        ],
+    )
+    module.main()
+    assert calls[0]["moment_options"] == {
+        "reference_size": 1.0, "min_size_ratio": 0.7, "max_size_ratio": 3.0,
+        "max_ellipticity": 0.3, "min_snr": 5.0,
+    }
+
+
+def test_moment_cli_threshold_requires_reference(monkeypatch, tmp_path, capsys):
+    from sidecar import match_catalogs as module
+
+    monkeypatch.setattr(
+        sys, "argv",
+        ["match_catalogs", "input.parquet", "-o", str(tmp_path / "matched.ecsv"), "--moment-min-size-ratio", "0.7"],
+    )
+    with pytest.raises(SystemExit):
+        module.main()
+    assert "moment thresholds require --moment-reference-size" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("output_format", ["ecsv", "parquet"])

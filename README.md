@@ -306,7 +306,7 @@ sidecar/examples/perlmutter/test_sidecar_asdf_manualrdm.sh
   The optional moment cut (`--moment-reference-size PIXELS2`, off by default) flags rows whose product
   `moment_T` / reference is outside `[--moment-min-size-ratio, --moment-max-size-ratio]` (defaults 0.5, 3)
   or whose ellipticity exceeds `--moment-max-ellipticity` (default 0.3), when |product r=3 S/N| >=
-  `--moment-min-snr` (default 5). Unmeasured rows are retained and logged. The reference must be measured
+  `--moment-min-snr` (default 5). Inconclusive rows are removed and logged. The reference must be measured
   with `sidecar.source_detection.measure_second_moments` on bright stars in the same kind of image: the
   STPSF PSF files are optical only and omit detector sampling, so their size (about 0.37) is far too small.
   In `test_gkerhw_2`, bright science stars give about 1.0 and resampled-template stars about 1.4. Existing
@@ -334,6 +334,14 @@ inclusive limit, or `--max-peak-centroid-distance none` to disable it. The cut r
 For new cleaned subtraction catalogs, `sidecar.pipeline --max-peak-centroid-distance`
 enables the same 10-pixel cut; supply a numeric value to change it. Pipeline cleaning leaves
 the cut disabled by default, and existing catalogs are not changed.
+
+With `--pipeline-cuts simple_diff` or `--pipeline-cuts score`, supply `--star-catalog` to
+reapply pipeline cleaning before matching. Add `--moment-reference-size PIXELS2` to enable
+the moment cut, and optionally set `--moment-min-size-ratio`, `--moment-max-size-ratio`,
+`--moment-max-ellipticity`, and `--moment-min-snr`. The same classifier and defaults as
+pipeline cleaning are used; inconclusive moments are removed. The reference and thresholds
+need calibration for the product and dataset, and input catalogs must contain moment columns.
+Previously removed detections cannot be recovered.
 
 `sidecar.candidates` reads a nested Parquet catalog from `--nested-output` and writes the selected
 objects, statistics, and their full `sources` light curves as nested Parquet. Its optional DS9

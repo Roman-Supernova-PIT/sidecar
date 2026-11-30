@@ -263,7 +263,7 @@ def find_moment_suspects(
     measurable = np.isfinite(size) & np.isfinite(ellipticity) & np.isfinite(snr) & (np.abs(snr) >= min_snr)
     ratio = size / reference_size
     outside = (ratio < min_size_ratio) | (ratio > max_size_ratio) | (ellipticity > max_ellipticity)
-    return outside, measurable
+    return measurable & outside, measurable
 
 
 def find_square_pixel_suspects(

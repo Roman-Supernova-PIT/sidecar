@@ -485,6 +485,7 @@ def match_catalog_files(
     pipeline_cuts=None,
     star_catalog=None,
     max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
+    moment_options=None,
 ):
     """Read ECSV or Parquet catalogs, match them with `match_catalogs`, and write the result.
 
@@ -498,8 +499,12 @@ def match_catalog_files(
     star, DQ and pixel-shape cuts, with the S/N and center-JUMP_DET settings from
     test_subtraction.sh, before matching. `star_catalog` must be a star table.
     Existing cleaned catalogs cannot recover rows removed by earlier processing.
+    `moment_options`, if supplied, enables the pipeline's moment cut and contains
+    its reference size and optional thresholds. It requires `pipeline_cuts`.
     """
     input_paths = list(input_paths)
+    if moment_options is not None and pipeline_cuts is None:
+        raise ValueError("moment_options requires pipeline_cuts")
     if pipeline_cuts is None:
         tables = read_catalogs(input_paths, n_jobs=n_jobs)
     else:
@@ -515,28 +520,35 @@ def match_catalog_files(
         tables = []
         with tempfile.TemporaryDirectory(prefix="sidecar-match-cuts-") as temp_dir:
             for path in input_paths:
-                cleaned = Detection.reject_stars(
-                    star_catalog,
-                    path,
-                    Detection.REJECT_MATCH_RADIUS.to_value(u.arcsec),
-                    Path(temp_dir) / "cleaned.parquet",
-                    bad_pixel_column=[
-                        "template_flags_npix_bad",
-                        "science_flags_npix_bad",
-                        f"{product}_flags_npix_bad",
-                    ],
-                    center_flag_columns=["template_flags_center", "science_flags_center", f"{product}_flags_center"],
-                    center_dq_flags=int(dqflags.pixel.JUMP_DET),
-                    snr_column=f"{product}_aper_r3_snr",
-                    min_abs_snr=7.0,
-                    single_pixel_product=product,
-                    square_pixel_product=product,
-                    ref_mag=Detection.REJECT_REF_MAG,
-                    scale=Detection.REJECT_SCALE,
-                    max_radius=Detection.REJECT_MAX_RADIUS,
-                )
-                SNLogger.info(f"Applied pipeline cuts to {path}: {len(cleaned)} detections retained")
+                try:
+                    cleaned = Detection.reject_stars(
+                        star_catalog,
+                        path,
+                        Detection.REJECT_MATCH_RADIUS.to_value(u.arcsec),
+                        Path(temp_dir) / "cleaned.parquet",
+                        bad_pixel_column=[
+                            "template_flags_npix_bad",
+                            "science_flags_npix_bad",
+                            f"{product}_flags_npix_bad",
+                        ],
+                        center_flag_columns=["template_flags_center", "science_flags_center", f"{product}_flags_center"],
+                        center_dq_flags=int(dqflags.pixel.JUMP_DET),
+                        snr_column=f"{product}_aper_r3_snr",
+                        min_abs_snr=7.0,
+                        single_pixel_product=product,
+                        square_pixel_product=product,
+                        moment_product=product if moment_options is not None else None,
+                        moment_options=moment_options,
+                        ref_mag=Detection.REJECT_REF_MAG,
+                        scale=Detection.REJECT_SCALE,
+                        max_radius=Detection.REJECT_MAX_RADIUS,
+                    )
+                    SNLogger.info(f"Applied pipeline cuts to {path}: {len(cleaned)} detections retained")
+                except ValueError as e:
+                    SNLogger.error(f"Failed to apply pipeline cuts to {path}: {e}")
+
                 tables.append(cleaned)
+
     for p, table in zip(input_paths, tables):
         table.meta.update(parse_catalog_path(p))
         # Add detector numbers from the file name if not already in the table.
@@ -548,6 +560,7 @@ def match_catalog_files(
             table.meta["detector"] = detector
         if template_detector is not None and "template_detector" not in table.colnames:
             table.meta["template_detector"] = template_detector
+
     matched = match_catalogs(
         tables,
         radius=radius,
@@ -605,6 +618,22 @@ examples:
         help="Reapply pipeline star, DQ, pixel-shape and |aperture S/N| >= 7 cuts before matching.",
     )
     parser.add_argument("--star-catalog", help="Reference star catalog; required with --pipeline-cuts.")
+    parser.add_argument(
+        "--moment-reference-size", type=float, metavar="PIXELS2",
+        help="Enable the pipeline moment cut with an empirical point-source size; requires --pipeline-cuts.",
+    )
+    parser.add_argument(
+        "--moment-min-snr", type=float, help="Minimum absolute product r=3 S/N for the moment cut (default 5).",
+    )
+    parser.add_argument(
+        "--moment-min-size-ratio", type=float, help="Minimum moment size / reference size (default 0.5).",
+    )
+    parser.add_argument(
+        "--moment-max-size-ratio", type=float, help="Maximum moment size / reference size (default 3).",
+    )
+    parser.add_argument(
+        "--moment-max-ellipticity", type=float, help="Maximum moment ellipticity (default 0.3).",
+    )
     parser.add_argument("-r", "--radius", type=float, default=1.0, help="Match radius in arcsec")
     parser.add_argument("-n", "--min-matches", type=int, default=2, help="Minimum number of catalogs per object")
     parser.add_argument(
@@ -667,6 +696,21 @@ examples:
         parser.error("--pipeline-cuts requires --star-catalog")
     if args.star_catalog and not args.pipeline_cuts:
         parser.error("--star-catalog requires --pipeline-cuts")
+    moment_thresholds = {
+        "min_snr": args.moment_min_snr,
+        "min_size_ratio": args.moment_min_size_ratio,
+        "max_size_ratio": args.moment_max_size_ratio,
+        "max_ellipticity": args.moment_max_ellipticity,
+    }
+    if args.moment_reference_size is None:
+        if any(value is not None for value in moment_thresholds.values()):
+            parser.error("moment thresholds require --moment-reference-size")
+        moment_options = None
+    else:
+        if not args.pipeline_cuts:
+            parser.error("--moment-reference-size requires --pipeline-cuts")
+        moment_options = {"reference_size": args.moment_reference_size}
+        moment_options.update({key: value for key, value in moment_thresholds.items() if value is not None})
     allowed_suffixes = (".parquet", ".pq") if args.catalog_output_format == "parquet" else (".ecsv",)
     if Path(args.output).suffix.lower() not in allowed_suffixes:
         parser.error("--output extension must match --catalog-output-format")
@@ -692,6 +736,7 @@ examples:
         pipeline_cuts=args.pipeline_cuts,
         star_catalog=stars,
         max_peak_centroid_distance=args.max_peak_centroid_distance,
+        moment_options=moment_options,
     )
     SNLogger.info(f"Wrote {len(matched)} objects to {args.output}")
 

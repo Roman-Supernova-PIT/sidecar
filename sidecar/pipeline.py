@@ -539,9 +539,9 @@ class Detection:
             SNLogger.info(f"Removing {np.count_nonzero(suspects)} candidates with non-PSF second moments")
             if np.any(~measurable):
                 SNLogger.warning(
-                    f"Keeping {np.count_nonzero(~measurable)} candidates with inconclusive second-moment measurements"
+                    f"Removing {np.count_nonzero(~measurable)} candidates with inconclusive second-moment measurements"
                 )
-            cleaned_detection = cleaned_detection[~suspects]
+            cleaned_detection = cleaned_detection[~suspects & measurable]
 
         write_catalog(cleaned_detection, cleaned_difference_detection_path, overwrite=True, output_format=output_format)
 
