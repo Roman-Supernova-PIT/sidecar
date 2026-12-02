@@ -24,5 +24,30 @@ photometry:
       threshold: 100
       threshold_column: "peak_value"
 
+    real_bogus:
+      # Detection catalogs to score; each result is written to
+      # real_bogus_<catalog>_<diff_pattern>.parquet.  Any of: simple_detection,
+      # detection, score_detection, cleaned_simple_detection, cleaned_detection,
+      # cleaned_score_detection.  With --no-reject-known-stars, cleaned_<x>
+      # falls back to <x>.  Override on the command line with e.g.
+      #   --photometry-sidecar-real_bogus-catalogs cleaned_score_detection cleaned_detection
+      catalogs: [cleaned_score_detection]
+      # Ensemble to use: "3ch" (science, template and diff stamps) or "diff"
+      # (older, difference stamp only).  Jobs never download models: fetch the
+      # chosen ensemble once before running (README, "Real/bogus models"):
+      #   3ch:  python -m sidecar.classifier --download-models
+      #   diff: python -m sidecar.classifier --download-models --model-type diff
+      # Detections scoring >= the model's threshold are labelled "real".
+      model: 3ch
+
+      # model: 3ch
+      model_dir_3ch: ${system.paths.dev_storage}/sidecar/real_bogus_3ch_models
+      version_3ch: nov_24_2026  # folder in the Hugging Face repo and in model_dir_3ch
+      threshold_3ch: 0.5        # not yet tuned on sidecar subtractions
+
+      # model: diff
+      model_dir: ${system.paths.dev_storage}/sidecar/real_bogus_models
+      threshold: 0.5
+
     psf:
       type: STPSF

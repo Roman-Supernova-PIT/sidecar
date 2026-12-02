@@ -608,6 +608,7 @@ class Pipeline:
         resample_method="bilinear",
         sfft_kwargs=None,
         pre_smooth_sigma=None,
+        keep_real_bogus_3ch_inputs=False,
     ):
         """Subtraction pipeline object.  Initialize and then run to produce subtracted image.
 
@@ -649,7 +650,15 @@ class Pipeline:
             phases differ at the pixel level in a way no single convolution kernel can model; smoothing removes
             this.  The noise and sky rms are rescaled assuming white input noise (the noise correlation introduced
             is not modelled by the SFFT decorrelation).
+        keep_real_bogus_3ch_inputs: bool
+            Also keep the sky-subtracted science image and the template resampled onto the science grid (before
+            any cross-convolution) in memory, as ``real_bogus_science`` and ``real_bogus_template`` (float32),
+            default=False.  These are the science and template channels of the 3-channel real/bogus classifier.
+            Template pixels without coverage are NaN.
         """
+        self.keep_real_bogus_3ch_inputs = keep_real_bogus_3ch_inputs
+        self.real_bogus_science = None
+        self.real_bogus_template = None
         self.pre_smooth_sigma = pre_smooth_sigma
         self.pre_smooth_kernel = _gaussian_smoothing_kernel(pre_smooth_sigma) if pre_smooth_sigma is not None else None
         self.resample_method = resample_method
@@ -891,13 +900,23 @@ class Pipeline:
             coverage_mask=no_coverage,
         )
 
+        if self.keep_real_bogus_3ch_inputs or self.save_debug_products:
+            # Template resampled onto the science grid (before any cross-convolution), as SFFT subtracted it.
+            resamp_template = sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.PixA_resamp_object))
+
+        if self.keep_real_bogus_3ch_inputs:
+            # Science and template channels of the 3-channel real/bogus classifier.
+            science = sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.PixA_target))
+            self.real_bogus_science = science.astype(np.float32)
+            self.real_bogus_template = np.where(no_coverage, np.nan, resamp_template).astype(np.float32)
+
         if self.save_debug_products:
             # I might be saving the Variance instead of the noise.  Check later.
             # We don't have resampled flags because we haven't defined what that means.
             _save_products_as_fits(
                 path=self.resamp_template_path,
                 hdr=sfftifier.hdr_target,
-                data=sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.PixA_resamp_object)),
+                data=resamp_template,
                 noise=np.sqrt(sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.PixA_resamp_objectVar))),
                 mask=template_detmask_data,
             )

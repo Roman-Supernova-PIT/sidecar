@@ -28,6 +28,7 @@ dependencies = [
   "nested-pandas>=0.6",
   "astroquery",
   "photutils",
+  "scipy",
   "roman_snpit_snappl>=0.39",
   "sfft-romansnpit>=1.6.4.dev14",
 ]
@@ -39,6 +40,19 @@ file = "README.md"
 content-type = "text/markdown"
 
 [project.optional-dependencies]
+# Real/bogus CNN classifier (--real-bogus).  For CPU-only nodes, run
+# pre-install-cpu-torch.sh first so pip does not pull the CUDA build of torch.
+rb = [
+    "torch",
+    "timm>=1.0.22",
+    "huggingface_hub",
+]
+# GPU support: CuPy for `--backend4subtract Cupy` (SFFT) and the real/bogus
+# classifier with the CUDA build of PyTorch (PyPI's Linux torch wheel is the CUDA one).
+gpu = [
+    "cupy-cuda12x",
+    "sidecar[rb]",
+]
 test = [
     "matplotlib",
     "pytest",

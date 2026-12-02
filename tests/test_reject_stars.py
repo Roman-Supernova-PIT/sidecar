@@ -677,6 +677,7 @@ def test_pipeline_uses_configured_columns_when_cleaning(monkeypatch, tmp_path, o
         2,
         1,
         assume_subtraction_has_been_run=True,
+        real_bogus=False,
     )
     assert list(read_catalog(paths["cleaned_score_detection_path"])["id"]) == [0]
     assert list(read_catalog(paths["cleaned_simple_difference_detection_path"])["id"]) == [0]
@@ -692,6 +693,7 @@ def test_pipeline_uses_configured_columns_when_cleaning(monkeypatch, tmp_path, o
         2,
         1,
         assume_subtraction_has_been_run=True,
+        real_bogus=False,
     )
     assert list(read_catalog(paths["cleaned_simple_difference_detection_path"])["id"]) == [0, 2]
     assert list(read_catalog(paths["cleaned_difference_detection_path"])["id"]) == [0, 1, 2]
@@ -707,7 +709,55 @@ def test_pipeline_uses_configured_columns_when_cleaning(monkeypatch, tmp_path, o
         2,
         1,
         assume_subtraction_has_been_run=True,
+        real_bogus=False,
     )
     assert list(read_catalog(paths["cleaned_simple_difference_detection_path"])["id"]) == [3]
     assert list(read_catalog(paths["cleaned_score_detection_path"])["id"]) == [0, 3]
     assert list(read_catalog(paths["cleaned_difference_detection_path"])["id"]) == [0, 1, 3]
+
+
+def _real_bogus_config(monkeypatch, catalogs):
+    class TestConfig:
+        def value(self, key, default=None):
+            if key == "system.ou24.tds_base":
+                raise ValueError("not configured")
+            if key == "photometry.sidecar.real_bogus.catalogs" and catalogs is not None:
+                return catalogs
+            return default
+
+    monkeypatch.setattr(pipeline.Config, "get", lambda *args, **kwargs: TestConfig())
+
+
+@pytest.mark.parametrize(
+    "catalogs, reject_known_stars, expected",
+    [
+        (None, True, ["cleaned_score_detection"]),  # default
+        (None, False, ["score_detection"]),  # no star rejection: cleaned_ falls back
+        (["cleaned_detection", "simple_detection"], True, ["cleaned_detection", "simple_detection"]),
+        (["cleaned_score_detection", "score_detection"], False, ["score_detection"]),  # duplicates dropped
+        ("detection", True, ["detection"]),  # a single string is accepted
+    ],
+)
+def test_real_bogus_catalogs_from_config(monkeypatch, tmp_path, catalogs, reject_known_stars, expected):
+    _real_bogus_config(monkeypatch, catalogs)
+    instance = Detection(None, [], temp_dir=tmp_path, output_dir=tmp_path)
+    assert instance._real_bogus_catalogs(reject_known_stars) == expected
+
+
+def test_real_bogus_catalogs_reject_unknown_names(monkeypatch, tmp_path):
+    _real_bogus_config(monkeypatch, ["score_detection", "scor_detection"])
+    instance = Detection(None, [], temp_dir=tmp_path, output_dir=tmp_path)
+    with pytest.raises(ValueError, match="scor_detection"):
+        instance._real_bogus_catalogs(True)
+
+
+def test_real_bogus_output_path_for_every_catalog(monkeypatch, tmp_path):
+    _real_bogus_config(monkeypatch, None)
+    instance = Detection(None, [], temp_dir=tmp_path, output_dir=tmp_path)
+    science = {"band": "F062", "observation_id": 1, "sca": 1}
+    template = {"band": "F062", "observation_id": 2, "sca": 1}
+    paths = instance.path_helper(science, template, science_image_path="science", template_image_path="template")
+    for name, input_key in Detection.REAL_BOGUS_CATALOGS.items():
+        output = paths[f"real_bogus_{name}_path"]
+        assert output.name == "real_bogus_" + paths[input_key].name
+        assert output.parent == paths[input_key].parent
