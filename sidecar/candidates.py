@@ -4,10 +4,12 @@ Works on the output of `sidecar.match_catalogs.match_catalogs_nested` (a nested-
 frame with one row per object and the per-subtraction rows in ``sources``).  The
 per-detection flag cuts are applied earlier, as ``--row-filter`` options of
 `sidecar.match_catalogs`; the cuts here need all of an object's detections.
+The nested input and selected object output are Parquet, including the ``sources``
+light curves. The optional reference-star catalog can be ECSV or Parquet.
 
 Example
 -------
-    python -m sidecar.candidates matched.parquet -o candidates.ecsv --region-file candidates.reg
+    python -m sidecar.candidates matched.parquet -o candidates.parquet --region-file candidates.reg
 
 Cuts (all configurable), on median values over an object's sources:
 
@@ -25,6 +27,7 @@ Cuts (all configurable), on median values over an object's sources:
 """
 
 import argparse
+from pathlib import Path
 
 import astropy.units as u
 import numpy as np
@@ -196,17 +199,16 @@ def select_candidates(
     return stats[keep.fillna(False).to_numpy(bool)]
 
 
-def write_candidates(candidates, path, region_file=None):
-    """Write the object-level columns of `candidates` to ECSV, and optionally a ds9 region file.
+def write_candidates(candidates, path, region_file=None, output_format="parquet"):
+    """Write the nested candidates to Parquet and optionally a ds9 region file.
 
     Regions are 1" circles, green for brightening (z > 0) and red for fading, labelled with z.
     """
-    from astropy.table import Table
+    from sidecar.match_catalogs import write_nested_catalog
 
-    flat_columns = [c for c in candidates.columns if c != "sources"]
-    table = Table.from_pandas(pd.DataFrame(candidates[flat_columns]).reset_index())
-    table.meta["noise"] = candidates.attrs.get("noise")
-    table.write(path, format="ascii.ecsv", overwrite=True)
+    if output_format != "parquet" or Path(path).suffix.lower() not in (".parquet", ".pq"):
+        raise ValueError("Nested candidate catalogs must be written as Parquet (.parquet or .pq)")
+    write_nested_catalog(candidates, path)
 
     if region_file is not None:
         with open(region_file, "w") as f:
@@ -214,9 +216,10 @@ def write_candidates(candidates, path, region_file=None):
             for _, row in candidates.sort_values("snr_med", key=abs, ascending=False).iterrows():
                 color = "green" if row["snr_med"] > 0 else "red"
                 f.write(
-                    f'circle({row["ra"]:.7f},{row["dec"]:.7f},1") # color={color} text={{z={row["snr_med"]:.1f}}}\n'
+                    f'circle({row["ra"]:.7f},{row["dec"]:.7f},1") '
+                    f'# color={color} text={{snr_med={row["snr_med"]:.1f}}}\n'
                 )
-    return table
+    return candidates
 
 
 def main():
@@ -224,11 +227,17 @@ def main():
         description="Select candidates from a nested matched catalog (sidecar.match_catalogs --nested-output).",
     )
     parser.add_argument("nested_catalog", help="Nested Parquet catalog from match_catalogs --nested-output")
-    parser.add_argument("-o", "--output", required=True, help="Output ECSV of selected objects")
+    parser.add_argument("-o", "--output", required=True, help="Output catalog of selected objects")
+    parser.add_argument(
+        "--catalog-output-format",
+        choices=("parquet",),
+        default="parquet",
+        help="Catalog output format (default: %(default)s).",
+    )
     parser.add_argument("--region-file", default=None, help="Also write a ds9 region file")
     parser.add_argument("--min-sources", type=int, default=5)
     parser.add_argument("--min-bands", type=int, default=3)
-    parser.add_argument("--min-abs-z", type=float, default=4.0)
+    parser.add_argument("--min-abs-snr", type=float, default=4.0)
     parser.add_argument("--min-sign-consistency", type=float, default=0.85)
     parser.add_argument("--min-sign-agreement", type=float, default=0.8)
     parser.add_argument(
@@ -248,7 +257,7 @@ def main():
     parser.add_argument(
         "--star-catalog",
         default=None,
-        help="Reference star ECSV (e.g. Gaia); objects near stars are dropped before the cuts",
+        help="Reference star ECSV or Parquet (e.g. Gaia); objects near stars are dropped before the cuts",
     )
     parser.add_argument("--star-match-radius", type=float, default=5.0, help="Base star rejection radius, arcsec")
     parser.add_argument("--star-ref-mag", type=float, default=None, help="Stars brighter than this get a larger radius")
@@ -262,6 +271,9 @@ def main():
         help="Estimate the noise from the matched sources instead of using --noise",
     )
     args = parser.parse_args()
+
+    if Path(args.output).suffix.lower() not in (".parquet", ".pq"):
+        parser.error("nested candidate output must use a .parquet or .pq extension")
 
     from sidecar.match_catalogs import read_nested_catalog
 
@@ -289,7 +301,7 @@ def main():
         star_max_radius=args.star_max_radius,
         star_mag_col=args.star_mag_column,
     )
-    write_candidates(candidates, args.output, args.region_file)
+    write_candidates(candidates, args.output, args.region_file, output_format=args.catalog_output_format)
     SNLogger.info(
         f"Wrote {len(candidates)} of {len(nested)} objects to {args.output} (noise {candidates.attrs.get('noise')})"
     )

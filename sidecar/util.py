@@ -14,6 +14,27 @@ from snappl.dbclient import SNPITDBClient
 from snappl.imagecollection import ImageCollection
 
 DEFAULT_STAR_MAG_COL = "phot_g_mean_mag"
+DEFAULT_MAX_PEAK_CENTROID_DISTANCE = 10.0
+
+
+def validate_peak_centroid_distance(max_distance):
+    """Validate an optional nonnegative peak-to-centroid distance in pixels."""
+    if max_distance is not None and (not np.isfinite(max_distance) or max_distance < 0):
+        raise ValueError("max_peak_centroid_distance must be finite and nonnegative or None")
+
+
+def peak_centroid_mask(table, max_distance):
+    """Return rows with finite, unmasked peak and centroid positions within the limit."""
+    validate_peak_centroid_distance(max_distance)
+    if max_distance is None:
+        return np.ones(len(table), dtype=bool)
+    columns = ("x_peak", "y_peak", "x_centroid", "y_centroid")
+    missing = [name for name in columns if name not in table.colnames]
+    if missing:
+        raise ValueError(f"Peak-centroid distance requires columns: {', '.join(missing)}")
+    values = [np.ma.asarray(table[name], dtype=float) for name in columns]
+    distance = np.ma.hypot(values[0] - values[2], values[1] - values[3])
+    return np.ma.filled(np.isfinite(distance) & (distance <= max_distance), False)
 
 
 def star_rejection_radii(mags, match_radius, ref_mag=None, scale=0.2, max_radius=None):
@@ -572,7 +593,8 @@ def write_ds9_regions_from_catalog(
     astropy.table.Table
         Filtered `astropy.table.Table` containing only rows with
         `peak_value` greater than `peak_value_threshold`. The returned table
-        preserves the original catalog columns in the `catalog_path` file.
+        preserves the original catalog columns for flat catalogs; for nested
+        Parquet catalogs it contains only top-level columns.
 
     Notes
     -----
@@ -580,7 +602,22 @@ def write_ds9_regions_from_catalog(
     or if peak_value_threshold is None,
     then all sources are written to the DS9 region file.
     """
-    catalog = read_catalog(catalog_path)
+    path = Path(catalog_path)
+    if path.suffix.lower() in (".parquet", ".pq"):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        schema = pq.read_schema(path)
+        nested_columns = [field.name for field in schema if pa.types.is_struct(field.type)]
+        if nested_columns:
+            from astropy.table import Table
+
+            columns = [field.name for field in schema if field.name not in nested_columns]
+            catalog = Table.from_pandas(pq.read_table(path, columns=columns).to_pandas(ignore_metadata=True))
+        else:
+            catalog = read_catalog(path)
+    else:
+        catalog = read_catalog(path)
 
     # Normalize the CLI-style "none" string once so the rest only checks for None.
     # if peak_value_column is already None, then this preserves that (by doing nothing).

@@ -16,6 +16,7 @@ import argparse
 import operator
 import os
 import re
+import tempfile
 from pathlib import Path
 
 import astropy.units as u
@@ -26,7 +27,8 @@ from astropy.table import Table
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-from sidecar.catalog_io import read_catalogs
+from sidecar.catalog_io import OUTPUT_FORMATS, read_catalogs, write_catalog
+from sidecar.util import DEFAULT_MAX_PEAK_CENTROID_DISTANCE, peak_centroid_mask, validate_peak_centroid_distance
 from snappl.logger import SNLogger
 
 DEFAULT_ROW_FILTERS = (("template_in_bounds", "==", True),)
@@ -38,7 +40,7 @@ COMPARISON_OPERATORS = {
     ">=": operator.ge,
     "<=": operator.le,
 }
-DEFAULT_MIN_PIXEL_SEPARATION = 10.0
+DEFAULT_MIN_PIXEL_SEPARATION = 25.0  # pixels
 
 
 def _to_deg(col):
@@ -101,24 +103,26 @@ def _parse_filter_expression(expression):
     return column, op, _parse_filter_value(raw_value)
 
 
-def _detector_from_path(path):
-    """Extract the detector number from a subtraction filename, e.g. 'F087_<id>_14_-_F087_<id>_14' -> 14."""
-    match = re.search(r"_(\d+)_-_", os.path.basename(str(path)))
-    return int(match.group(1)) if match else None
+def _detectors_from_path(path):
+    """Extract the detector numbers from a subtraction filename, e.g. 'F087_<id>_14_-_F087_<id>_12' -> 14, 12."""
+    match = re.search(r"_(\d+)_-.*_(\d+)", os.path.basename(str(path)))
+    if match:
+        return tuple(int(x) for x in match.groups())
+    return None
 
 
-def _table_detector(table):
-    """Per-row detector IDs from a 'detector' column or table.meta['detector'] (-1 if unknown)."""
-    if "detector" in table.colnames:
-        return np.asarray(table["detector"], int)
-    return np.full(len(table), int(table.meta.get("detector", -1)), dtype=int)
+def _table_detector(table, column="detector"):
+    """Per-row detector IDs from a column or metadata (-1 if unknown)."""
+    if column in table.colnames:
+        return np.ma.filled(np.ma.asarray(table[column], dtype=int), -1)
+    return np.full(len(table), int(table.meta.get(column, -1)), dtype=int)
 
 
 def _count_distinct_positions(xy, detector, tolerance, stop_at=None):
     """Count distinct (detector, x, y) positions.
 
     Detections on the same detector within `tolerance` pixels of an already-seen
-    position belong to that position, so repeats at the same position (e.g.
+    position belong to that position, so repeats at the same position (e.g.,
     other filters) count once.  If `stop_at` is given, counting stops early
     once that many positions are found.
     """
@@ -132,7 +136,14 @@ def _count_distinct_positions(xy, detector, tolerance, stop_at=None):
 
 
 def match_catalogs(
-    tables, radius=1.0 * u.arcsec, min_matches=2, row_filters=None, min_pixel_separation=None, min_distinct_positions=2
+    tables,
+    radius=1.0 * u.arcsec,
+    min_matches=2,
+    row_filters=None,
+    min_pixel_separation=None,
+    min_distinct_positions=2,
+    min_distinct_template_positions=1,
+    max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
 ):
     """Cross-match catalogs on ra, dec and keep objects found in enough of them.
 
@@ -166,8 +177,16 @@ def match_catalogs(
         'detector' column or ``table.meta['detector']`` (all one detector if
         absent).  Requires 'x_peak' and 'y_peak' columns.  None (default) disables the check.
     min_distinct_positions : int
-        Minimum number of distinct detector positions; only used when
+        Minimum number of distinct x, y positions on difference image; only used when
         `min_pixel_separation` is given.
+    min_distinct_template_positions : int
+        Minimum number of distinct template detector positions. When greater
+        than one, requires template detector IDs in the `template_detector`
+        column or table metadata, as well as `template_x` and `template_y`.
+        Nonfinite or masked template coordinates do not count as positions.
+    max_peak_centroid_distance : float or None
+        Maximum Euclidean peak-to-centroid separation in pixels (inclusive, default 10).
+        Masked or nonfinite positions are rejected. None disables this cut.
 
     Returns
     -------
@@ -176,8 +195,17 @@ def match_catalogs(
         (number of catalogs containing it).
     """
     normalized_filters = _normalize_row_filters(row_filters)
+    validate_peak_centroid_distance(max_peak_centroid_distance)
     filtered_tables = [_apply_row_filters(table, normalized_filters) for table in tables]
-    grouping = _group_detections(filtered_tables, radius, min_matches, min_pixel_separation, min_distinct_positions)
+    filtered_tables = [table[peak_centroid_mask(table, max_peak_centroid_distance)] for table in filtered_tables]
+    grouping = _group_detections(
+        filtered_tables,
+        radius,
+        min_matches,
+        min_pixel_separation,
+        min_distinct_positions,
+        min_distinct_template_positions,
+    )
     if grouping is None:
         return Table({"ra": [], "dec": [], "n_match": []}, dtype=[float, float, int])
 
@@ -190,7 +218,9 @@ def match_catalogs(
     return out
 
 
-def _group_detections(filtered_tables, radius, min_matches, min_pixel_separation, min_distinct_positions):
+def _group_detections(
+    filtered_tables, radius, min_matches, min_pixel_separation, min_distinct_positions, min_distinct_template_positions
+):
     """Group the rows of already-filtered tables into objects; None if there are no rows.
 
     Returns a dict with per-row 'ra', 'dec', 'cat_index', 'labels' (group of each row),
@@ -222,6 +252,27 @@ def _group_detections(filtered_tables, radius, min_matches, min_pixel_separation
         detector = (
             np.concatenate([_table_detector(t) for t in filtered_tables]) if filtered_tables else np.array([], int)
         )
+        template_detector = (
+            np.concatenate([_table_detector(t, "template_detector") for t in filtered_tables])
+            if filtered_tables
+            else np.array([], int)
+        )
+        if min_distinct_template_positions > 1 and np.any(template_detector < 0):
+            raise ValueError("template_detector column or metadata is required for distinct template positions")
+        template_xy = (
+            np.column_stack(
+                [
+                    np.concatenate(
+                        [np.ma.filled(np.ma.asarray(t["template_x"], dtype=float), np.nan) for t in filtered_tables]
+                    ),
+                    np.concatenate(
+                        [np.ma.filled(np.ma.asarray(t["template_y"], dtype=float), np.nan) for t in filtered_tables]
+                    ),
+                ]
+            )
+            if filtered_tables
+            else np.empty((0, 2))
+        )
 
     n = len(ra)
     if n == 0:
@@ -247,7 +298,14 @@ def _group_detections(filtered_tables, radius, min_matches, min_pixel_separation
             n_positions = _count_distinct_positions(
                 xy[members], detector[members], min_pixel_separation, min_distinct_positions
             )
-            if n_positions < min_distinct_positions:
+            valid_template = members[np.all(np.isfinite(template_xy[members]), axis=1)]
+            n_template_positions = _count_distinct_positions(
+                template_xy[valid_template],
+                template_detector[valid_template],
+                min_pixel_separation,
+                min_distinct_template_positions,
+            )
+            if n_positions < min_distinct_positions or n_template_positions < min_distinct_template_positions:
                 keep[g] = False
     return {
         "ra": ra,
@@ -333,11 +391,20 @@ def _sources_frame(table, index):
         frame.insert(position, key, value)
     if "detector" not in frame:
         frame["detector"] = _table_detector(table)
+    if "template_detector" not in frame:
+        frame["template_detector"] = _table_detector(table, "template_detector")
     return frame
 
 
 def match_catalogs_nested(
-    tables, radius=1.0 * u.arcsec, min_matches=2, row_filters=None, min_pixel_separation=None, min_distinct_positions=2
+    tables,
+    radius=1.0 * u.arcsec,
+    min_matches=2,
+    row_filters=None,
+    min_pixel_separation=None,
+    min_distinct_positions=2,
+    min_distinct_template_positions=1,
+    max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
 ):
     """Like `match_catalogs`, but keep the per-subtraction rows of every object.
 
@@ -351,15 +418,19 @@ def match_catalogs_nested(
         input order) with columns 'ra', 'dec' (mean, degrees), 'n_match', 'n_sources' and
         a nested column ``sources``: one row per source with all catalog columns plus
         'source_id' (`make_source_id`), 'catalog_kind', 'subtraction_id', 'band',
-        'science_id', 'template_id' and 'detector' (from ``table.meta``; set by
-        `match_catalog_files` from the file names).  ``obj['sources']`` is the per-object
+        'science_id', 'template_id', 'detector' and 'template_detector' (from columns or
+        ``table.meta``; set by `match_catalog_files` from file names). ``obj['sources']`` is the per-object
         table; ``nf['sources'].nest.to_flat()`` is every source with its ``object_id`` index.
     """
     from nested_pandas import NestedFrame
 
     normalized_filters = _normalize_row_filters(row_filters)
+    validate_peak_centroid_distance(max_peak_centroid_distance)
     filtered = [_apply_row_filters(table, normalized_filters) for table in tables]
-    grouping = _group_detections(filtered, radius, min_matches, min_pixel_separation, min_distinct_positions)
+    filtered = [table[peak_centroid_mask(table, max_peak_centroid_distance)] for table in filtered]
+    grouping = _group_detections(
+        filtered, radius, min_matches, min_pixel_separation, min_distinct_positions, min_distinct_template_positions
+    )
     kept_groups = grouping["kept_groups"] if grouping is not None else np.array([], int)
 
     mean_ra, mean_dec = _group_mean_positions(grouping) if grouping is not None else (np.array([]), np.array([]))
@@ -425,24 +496,95 @@ def match_catalog_files(
     row_filters=None,
     min_pixel_separation=None,
     min_distinct_positions=2,
+    min_distinct_template_positions=1,
     overwrite=True,
     n_jobs=1,
     nested_output_path=None,
+    output_format="ecsv",
+    pipeline_cuts=None,
+    star_catalog=None,
+    max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
+    moment_options=None,
 ):
-    """Read .ecsv catalogs, match them with `match_catalogs`, and write the result.
+    """Read ECSV or Parquet catalogs, match them with `match_catalogs`, and write the result.
 
-    Catalogs are read in parallel over `n_jobs` processes (0: all CPUs).
+    Catalogs are read in parallel over `n_jobs` processes (0: all CPUs), unless
+    `pipeline_cuts` is enabled, in which case they are processed sequentially.
 
     If `nested_output_path` is given, also write the nested object/source catalog of
     `match_catalogs_nested` to that Parquet file.
+
+    If `pipeline_cuts` is ``simple_diff`` or ``score``, reapply the pipeline's
+    star, DQ and pixel-shape cuts, with the S/N and center-JUMP_DET settings from
+    test_subtraction.sh, before matching. `star_catalog` must be a star table.
+    Existing cleaned catalogs cannot recover rows removed by earlier processing.
+    `moment_options`, if supplied, enables the pipeline's moment cut and contains
+    its reference size and optional thresholds. It requires `pipeline_cuts`.
     """
     input_paths = list(input_paths)
-    tables = read_catalogs(input_paths, n_jobs=n_jobs)
+    if moment_options is not None and pipeline_cuts is None:
+        raise ValueError("moment_options requires pipeline_cuts")
+    if pipeline_cuts is None:
+        tables = read_catalogs(input_paths, n_jobs=n_jobs)
+    else:
+        if pipeline_cuts not in ("simple_diff", "score"):
+            raise ValueError(f"Unsupported pipeline cuts product: {pipeline_cuts!r}")
+        if star_catalog is None:
+            raise ValueError("star_catalog is required when applying pipeline cuts")
+        from roman_datamodels import dqflags
+
+        from sidecar.pipeline import Detection
+
+        product = pipeline_cuts
+        tables = []
+        with tempfile.TemporaryDirectory(prefix="sidecar-match-cuts-") as temp_dir:
+            for path in input_paths:
+                try:
+                    cleaned = Detection.reject_stars(
+                        star_catalog,
+                        path,
+                        Detection.REJECT_MATCH_RADIUS.to_value(u.arcsec),
+                        Path(temp_dir) / "cleaned.parquet",
+                        bad_pixel_column=[
+                            "template_flags_npix_bad",
+                            "science_flags_npix_bad",
+                            f"{product}_flags_npix_bad",
+                        ],
+                        center_flag_columns=[
+                            "template_flags_center",
+                            "science_flags_center",
+                            f"{product}_flags_center",
+                        ],
+                        center_dq_flags=int(dqflags.pixel.JUMP_DET),
+                        snr_column=f"{product}_aper_r3_snr",
+                        min_abs_snr=7.0,
+                        single_pixel_product=product,
+                        square_pixel_product=product,
+                        moment_product=product if moment_options is not None else None,
+                        moment_options=moment_options,
+                        ref_mag=Detection.REJECT_REF_MAG,
+                        scale=Detection.REJECT_SCALE,
+                        max_radius=Detection.REJECT_MAX_RADIUS,
+                    )
+                    SNLogger.info(f"Applied pipeline cuts to {path}: {len(cleaned)} detections retained")
+
+                    tables.append(cleaned)
+
+                except ValueError as e:
+                    SNLogger.error(f"Failed to apply pipeline cuts to {path}: {e}")
+
     for p, table in zip(input_paths, tables):
         table.meta.update(parse_catalog_path(p))
-        detector = _detector_from_path(p)
-        if detector is not None:
+        # Add detector numbers from the file name if not already in the table.
+        detectors = _detectors_from_path(p)
+        if detectors is None:
+            continue
+        detector, template_detector = detectors
+        if detector is not None and "detector" not in table.colnames:
             table.meta["detector"] = detector
+        if template_detector is not None and "template_detector" not in table.colnames:
+            table.meta["template_detector"] = template_detector
+
     matched = match_catalogs(
         tables,
         radius=radius,
@@ -450,8 +592,10 @@ def match_catalog_files(
         row_filters=row_filters,
         min_pixel_separation=min_pixel_separation,
         min_distinct_positions=min_distinct_positions,
+        min_distinct_template_positions=min_distinct_template_positions,
+        max_peak_centroid_distance=max_peak_centroid_distance,
     )
-    matched.write(output_path, format="ascii.ecsv", overwrite=overwrite)
+    write_catalog(matched, output_path, overwrite=overwrite, output_format=output_format)
     if nested_output_path is not None:
         write_nested_catalog(
             match_catalogs_nested(
@@ -461,6 +605,8 @@ def match_catalog_files(
                 row_filters=row_filters,
                 min_pixel_separation=min_pixel_separation,
                 min_distinct_positions=min_distinct_positions,
+                min_distinct_template_positions=min_distinct_template_positions,
+                max_peak_centroid_distance=max_peak_centroid_distance,
             ),
             nested_output_path,
         )
@@ -469,7 +615,7 @@ def match_catalog_files(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Match .ecsv source catalogs on ra, dec and filter candidate rows.",
+        description="Match ECSV or Parquet source catalogs on ra, dec and filter candidate rows.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""\
 examples:
@@ -484,10 +630,55 @@ examples:
       --row-filter "score_flags_npix_bad,<=,0"
 """,
     )
-    parser.add_argument("catalogs", nargs="+", help="Input .ecsv catalogs with ra, dec columns")
-    parser.add_argument("-o", "--output", required=True, help="Output .ecsv catalog")
+    parser.add_argument("catalogs", nargs="+", help="Input ECSV or Parquet catalogs with ra, dec columns")
+    parser.add_argument("-o", "--output", required=True, help="Output matched catalog")
+    parser.add_argument(
+        "--catalog-output-format",
+        choices=OUTPUT_FORMATS,
+        default="ecsv",
+        help="Output catalog format (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--pipeline-cuts",
+        choices=("simple_diff", "score"),
+        help="Reapply pipeline star, DQ, pixel-shape and |aperture S/N| >= 7 cuts before matching.",
+    )
+    parser.add_argument("--star-catalog", help="Reference star catalog; required with --pipeline-cuts.")
+    parser.add_argument(
+        "--moment-reference-size",
+        type=float,
+        metavar="PIXELS2",
+        help="Enable the pipeline moment cut with an empirical point-source size; requires --pipeline-cuts.",
+    )
+    parser.add_argument(
+        "--moment-min-snr",
+        type=float,
+        help="Minimum absolute product r=3 S/N for the moment cut (default 5).",
+    )
+    parser.add_argument(
+        "--moment-min-size-ratio",
+        type=float,
+        help="Minimum moment size / reference size (default 0.5).",
+    )
+    parser.add_argument(
+        "--moment-max-size-ratio",
+        type=float,
+        help="Maximum moment size / reference size (default 3).",
+    )
+    parser.add_argument(
+        "--moment-max-ellipticity",
+        type=float,
+        help="Maximum moment ellipticity (default 0.3).",
+    )
     parser.add_argument("-r", "--radius", type=float, default=1.0, help="Match radius in arcsec")
     parser.add_argument("-n", "--min-matches", type=int, default=2, help="Minimum number of catalogs per object")
+    parser.add_argument(
+        "--max-peak-centroid-distance",
+        type=lambda value: None if value.lower() == "none" else float(value),
+        default=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
+        metavar="PIXELS",
+        help="Maximum peak-to-centroid distance in pixels (default 10); use 'none' to disable.",
+    )
     parser.add_argument(
         "--row-filter",
         action="append",
@@ -515,14 +706,20 @@ examples:
         "--min-distinct-positions",
         type=int,
         default=2,
-        help="With --min-pixel-separation, minimum number of distinct detector positions per object (default 2).",
+        help="With --min-pixel-separation, minimum number of distinct detector x,y positions per object (default 2).",
+    )
+    parser.add_argument(
+        "--min-distinct-template-positions",
+        type=int,
+        default=1,
+        help="With --min-pixel-separation, minimum number of distinct template x,y positions per object (default 1).",
     )
     parser.add_argument(
         "-j",
         "--jobs",
         type=int,
         default=0,
-        help="Number of processes for reading catalogs (default 0: all CPUs).",
+        help="Number of processes for reading catalogs (default 0: all CPUs; pipeline cuts run sequentially).",
     )
     parser.add_argument(
         "--nested-output",
@@ -531,6 +728,33 @@ examples:
         help="Also write a nested Parquet catalog: one row per object with its per-subtraction sources nested.",
     )
     args = parser.parse_args()
+    if args.pipeline_cuts and not args.star_catalog:
+        parser.error("--pipeline-cuts requires --star-catalog")
+    if args.star_catalog and not args.pipeline_cuts:
+        parser.error("--star-catalog requires --pipeline-cuts")
+    moment_thresholds = {
+        "min_snr": args.moment_min_snr,
+        "min_size_ratio": args.moment_min_size_ratio,
+        "max_size_ratio": args.moment_max_size_ratio,
+        "max_ellipticity": args.moment_max_ellipticity,
+    }
+    if args.moment_reference_size is None:
+        if any(value is not None for value in moment_thresholds.values()):
+            parser.error("moment thresholds require --moment-reference-size")
+        moment_options = None
+    else:
+        if not args.pipeline_cuts:
+            parser.error("--moment-reference-size requires --pipeline-cuts")
+        moment_options = {"reference_size": args.moment_reference_size}
+        moment_options.update({key: value for key, value in moment_thresholds.items() if value is not None})
+    allowed_suffixes = (".parquet", ".pq") if args.catalog_output_format == "parquet" else (".ecsv",)
+    if Path(args.output).suffix.lower() not in allowed_suffixes:
+        parser.error("--output extension must match --catalog-output-format")
+    stars = None
+    if args.star_catalog:
+        from sidecar.star_retrieval import read_star_catalog
+
+        stars = read_star_catalog(args.star_catalog)
     row_filters = [_parse_filter_expression(expr) for expr in args.row_filter]
 
     matched = match_catalog_files(
@@ -541,8 +765,14 @@ examples:
         row_filters=row_filters,
         min_pixel_separation=args.min_pixel_separation,
         min_distinct_positions=args.min_distinct_positions,
+        min_distinct_template_positions=args.min_distinct_template_positions,
         n_jobs=args.jobs,
         nested_output_path=args.nested_output,
+        output_format=args.catalog_output_format,
+        pipeline_cuts=args.pipeline_cuts,
+        star_catalog=stars,
+        max_peak_centroid_distance=args.max_peak_centroid_distance,
+        moment_options=moment_options,
     )
     SNLogger.info(f"Wrote {len(matched)} objects to {args.output}")
 

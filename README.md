@@ -286,23 +286,36 @@ sidecar/examples/perlmutter/test_sidecar_asdf_manualrdm.sh
   3x3, and 5x5 squares centered on the pixel nearest the candidate's position in that image.
   Their `_flux_err` and `_snr` columns use the image noise plane and ignore correlations and
   background-estimation uncertainty. `_square_1_over_3` and `_square_3_over_5` are the corresponding
-  flux ratios. A square with a bad, masked, nonfinite, or out-of-image pixel is unmeasured (NaN);
+  flux ratios. `_square_peak_3_flux` is the maximum pixel in the centroid-centered 3x3 square after
+  local background subtraction, and `_square_peak_3_over_3` is its fraction of the 3x3 flux.
+  A square with a bad, masked, nonfinite, or out-of-image pixel is unmeasured (NaN);
   ratios are NaN if either sum is unavailable or the denominator is nonpositive.
   The experimental square-flux cut flags rows with input-image
-  3x3 S/N >= 20, 1x1/3x3 >= 0.8, and 3x3/5x5 >= 0.9, using science for positive and template for
+  3x3 S/N >= 10, peak-in-3x3/3x3 >= 0.5, and 3x3/5x5 >= 0.9, using science for positive and template for
   negative detections. Set the thresholds with `--square-pixel-min-snr`,
   `--square-pixel-min-1-over-3`, and `--square-pixel-min-3-over-5`. The product peak and r=3 S/N
-  must agree in sign. Inconclusive measurements are retained and logged; disabling the square cut with
-  `--no-reject-square-pixel` does not disable the circular cut, and vice versa. The square cut runs after
-  the circular cut, and its experimental thresholds require broader validation.
+  must agree in sign. Inconclusive measurements are retained and logged.
+- Detection catalogs also contain adaptive Gaussian-windowed second moments for each measured image:
+  `<image>_moment_T` (Ixx + Iyy in pixels squared, window bias removed; 2 sigma^2 for a Gaussian) and
+  `<image>_moment_e` (ellipticity, sqrt(e1^2 + e2^2)). Negative residuals are handled by sign. They are NaN
+  if the central 5x5 is masked or nonfinite, over 10% of the 21x21 stamp is unusable, the stamp leaves the
+  image, or the window centroid drifts more than 3 pixels. Moments are biased high at low S/N.
+  The optional moment cut (`--moment-reference-size PIXELS2`, off by default) flags rows whose product
+  `moment_T` / reference is outside `[--moment-min-size-ratio, --moment-max-size-ratio]` (defaults 0.5, 3)
+  or whose ellipticity exceeds `--moment-max-ellipticity` (default 0.3), when |product r=3 S/N| >=
+  `--moment-min-snr` (default 5). Inconclusive rows are removed and logged.
+  Some tuning and thinking about these second moments remains needed.
+  The STPSF model omits detector effects and produces 2nd moments that are notably smaller than observed.
+  I used `sidecar.source_detection.measure_second_moments` on bright stars in the same kind of image to guess.
+  But nominally this should vary by filter, as well, because of the different effective sampling.
+  In a test F062 subtractions, bright science stars give about 1.0 and resampled-template stars about 1.4.
 - Standalone star rejection accepts ECSV or Parquet for both detections and reference stars:
-  `python -m sidecar.reject_stars detections.parquet stars.ecsv`. Both this command and
-  `sidecar.pipeline` accept `--catalog-output-format parquet|ecsv|both` (default `parquet`) for catalog
-  outputs. `both` writes ECSV and a Parquet companion with the same stem; the ECSV path is
-  the primary path. For standalone star rejection, `--output` must have the `.parquet` extension
-  for `parquet`, or `.ecsv` for `ecsv` and `both`. Without `--output`, the name is
-  `cleaned_<input stem>` with the appropriate extension. Pipeline truth, detection, star, cleaned,
-  and matching catalogs use the selected format; FITS images are unaffected.
+  `python -m sidecar.reject_stars detections.parquet stars.ecsv`. Its output preserves the input
+  format, including nested Parquet light curves; without `--output` it is named
+  `cleaned_<input filename>`. The output extension and any `--catalog-output-format` must match
+  the input format. `sidecar.pipeline` accepts `--catalog-output-format parquet|ecsv` (default
+  `parquet`) for catalog outputs. Pipeline truth, detection, star, cleaned, and matching catalogs
+  use the selected format.
 - Truth Retrieval: Retrieve truth tables of the science image and template image.
 - Truth Matching: Match the truth information to the detected sources for evaluating efficiency. Match the detected sources to truth for evaluating purity.
 - Evaluation: Evaluate efficiency and purity.
@@ -311,6 +324,26 @@ sidecar/examples/perlmutter/test_sidecar_asdf_manualrdm.sh
 
 To cross-match sources across detection catalogs on `ra` and `dec`, use `sidecar.match_catalogs`.
 Entries must satisfy `template_in_bounds == True` by default. Additional boolean and numeric comparison cuts (`==`, `!=`, `>`, `<`, `>=`, `<=`) can be supplied with `--row-filter`.
+Before grouping, detections must also have finite, unmasked peak and centroid coordinates
+within 10 pixels of one another. Set `--max-peak-centroid-distance PIXELS` to change this
+inclusive limit, or `--max-peak-centroid-distance none` to disable it. The cut requires
+`x_peak`, `y_peak`, `x_centroid`, and `y_centroid` columns.
+
+For new cleaned subtraction catalogs, `sidecar.pipeline --max-peak-centroid-distance`
+enables the same 10-pixel cut; supply a numeric value to change it. Pipeline cleaning leaves
+the cut disabled by default, and existing catalogs are not changed.
+
+With `--pipeline-cuts simple_diff` or `--pipeline-cuts score`, supply `--star-catalog` to
+reapply pipeline cleaning before matching. Add `--moment-reference-size PIXELS2` to enable
+the moment cut, and optionally set `--moment-min-size-ratio`, `--moment-max-size-ratio`,
+`--moment-max-ellipticity`, and `--moment-min-snr`. The same classifier and defaults as
+pipeline cleaning are used; inconclusive moments are removed. The reference and thresholds
+need calibration for the product and dataset, and input catalogs must contain moment columns.
+Previously removed detections cannot be recovered.
+
+`sidecar.candidates` reads a nested Parquet catalog from `--nested-output` and writes the selected
+objects, statistics, and their full `sources` light curves as nested Parquet. Its optional DS9
+region file remains a separate `.reg` file.
 
 ### Example: Multi-Filter Matching
 

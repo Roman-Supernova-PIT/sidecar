@@ -26,9 +26,14 @@ from sidecar.source_detection import (
     DEFAULT_SINGLE_PIXEL_MIN_INPUT_SNR,
     DEFAULT_SINGLE_PIXEL_MIN_PEAK_R3,
     DEFAULT_SINGLE_PIXEL_MIN_R2_R3,
+    DEFAULT_MOMENT_MAX_ELLIPTICITY,
+    DEFAULT_MOMENT_MAX_SIZE_RATIO,
+    DEFAULT_MOMENT_MIN_SIZE_RATIO,
+    DEFAULT_MOMENT_MIN_SNR,
     DEFAULT_SQUARE_PIXEL_MIN_SNR,
     DEFAULT_SQUARE_PIXEL_MIN_1_OVER_3,
     DEFAULT_SQUARE_PIXEL_MIN_3_OVER_5,
+    find_moment_suspects,
     find_single_pixel_suspects,
     find_square_pixel_suspects,
     detect_and_measure_sources,
@@ -166,7 +171,14 @@ class Detection:
         square_pixel_min_snr=DEFAULT_SQUARE_PIXEL_MIN_SNR,
         square_pixel_min_1_over_3=DEFAULT_SQUARE_PIXEL_MIN_1_OVER_3,
         square_pixel_min_3_over_5=DEFAULT_SQUARE_PIXEL_MIN_3_OVER_5,
+        moment_reference_size=None,
+        moment_min_snr=DEFAULT_MOMENT_MIN_SNR,
+        moment_min_size_ratio=DEFAULT_MOMENT_MIN_SIZE_RATIO,
+        moment_max_size_ratio=DEFAULT_MOMENT_MAX_SIZE_RATIO,
+        moment_max_ellipticity=DEFAULT_MOMENT_MAX_ELLIPTICITY,
+        max_peak_centroid_distance=None,
     ):
+        util.validate_peak_centroid_distance(max_peak_centroid_distance)
         if output_format not in OUTPUT_FORMATS:
             raise ValueError(f"output_format must be one of {OUTPUT_FORMATS}")
         if not np.isfinite(cleaned_score_min_snr) or cleaned_score_min_snr < 0:
@@ -206,6 +218,7 @@ class Detection:
 
         self.image_collection = image_collection
         self.output_format = output_format
+        self.max_peak_centroid_distance = max_peak_centroid_distance
         self.data_records = data_records
         self.psf_type = psf_type
         self.psf_size = psf_size
@@ -245,6 +258,19 @@ class Detection:
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"square_pixel_{name} must be finite and nonnegative")
         self.reject_square_pixel = reject_square_pixel
+        self.moment_options = None
+        if moment_reference_size is not None:
+            self.moment_options = {
+                "reference_size": moment_reference_size,
+                "min_snr": moment_min_snr,
+                "min_size_ratio": moment_min_size_ratio,
+                "max_size_ratio": moment_max_size_ratio,
+                "max_ellipticity": moment_max_ellipticity,
+            }
+            # Validate eagerly using the classifier's own checks
+            find_moment_suspects(
+                Table({"p_moment_T": [1.0], "p_moment_e": [0.0], "p_aper_r3_snr": [1.0]}), "p", **self.moment_options
+            )
         self.center_dq_flags = center_dq_flags | (int(dqflags.pixel.JUMP_DET) if reject_center_jump_det else 0)
         self.bad_pixel_columns = (
             ["template_flags_npix_bad", "science_flags_npix_bad", "flags_npix_bad"]
@@ -387,6 +413,9 @@ class Detection:
         output_format="parquet",
         square_pixel_product=None,
         square_pixel_options=None,
+        moment_product=None,
+        moment_options=None,
+        max_peak_centroid_distance=None,
         **radius_kwargs,
     ):
         """Reject stars from subtraction detection catalogs
@@ -427,6 +456,14 @@ class Detection:
             Rows that cannot be assessed are retained.
         square_pixel_options : dict, optional
             Thresholds passed to `find_square_pixel_suspects`.
+        moment_product : str, optional
+            Product column prefix enabling the second-moment size/ellipticity cut.
+            Rows that cannot be assessed are retained.
+        moment_options : dict, optional
+            Reference size and thresholds passed to `find_moment_suspects`.
+        max_peak_centroid_distance : float, optional
+            Maximum peak-to-centroid separation in pixels; None disables the cut.
+            Masked and nonfinite positions are rejected when enabled.
         radius_kwargs :
             ref_mag, scale, max_radius, mag_col for a magnitude-dependent radius; see util.reject_stars
 
@@ -441,6 +478,10 @@ class Detection:
         if center_dq_flags and not isinstance(center_flag_columns, str) and len(center_flag_columns) == 0:
             raise ValueError("center_flag_columns must not be empty when center_dq_flags is nonzero")
         detection = read_catalog(difference_detection_path)
+        if max_peak_centroid_distance is not None:
+            good = util.peak_centroid_mask(detection, max_peak_centroid_distance)
+            SNLogger.info(f"Removing {np.count_nonzero(~good)} detections with invalid or distant centroids")
+            detection = detection[good]
         cleaned_detection = util.reject_stars(
             detection, stars, match_radius, frame=frame, ra_col=ra_col, dec_col=dec_col, **radius_kwargs
         )
@@ -492,6 +533,15 @@ class Detection:
                     f"Keeping {np.count_nonzero(~measurable)} candidates with inconclusive square-flux measurements"
                 )
             cleaned_detection = cleaned_detection[~suspects]
+
+        if moment_product is not None:
+            suspects, measurable = find_moment_suspects(cleaned_detection, moment_product, **moment_options)
+            SNLogger.info(f"Removing {np.count_nonzero(suspects)} candidates with non-PSF second moments")
+            if np.any(~measurable):
+                SNLogger.warning(
+                    f"Removing {np.count_nonzero(~measurable)} candidates with inconclusive second-moment measurements"
+                )
+            cleaned_detection = cleaned_detection[~suspects & measurable]
 
         write_catalog(cleaned_detection, cleaned_difference_detection_path, overwrite=True, output_format=output_format)
 
@@ -861,7 +911,10 @@ class Detection:
                     single_pixel_options=self.single_pixel_options,
                     square_pixel_product="simple_diff" if self.reject_square_pixel else None,
                     square_pixel_options=self.square_pixel_options,
+                    moment_product="simple_diff" if self.moment_options else None,
+                    moment_options=self.moment_options,
                     output_format=self.output_format,
+                    max_peak_centroid_distance=self.max_peak_centroid_distance,
                     **self.star_rejection_options,
                 )
 
@@ -879,7 +932,10 @@ class Detection:
                     single_pixel_options=self.single_pixel_options,
                     square_pixel_product="diff" if self.reject_square_pixel else None,
                     square_pixel_options=self.square_pixel_options,
+                    moment_product="diff" if self.moment_options else None,
+                    moment_options=self.moment_options,
                     output_format=self.output_format,
+                    max_peak_centroid_distance=self.max_peak_centroid_distance,
                     **self.star_rejection_options,
                 )
             except FileNotFoundError:
@@ -904,7 +960,10 @@ class Detection:
                     single_pixel_options=self.single_pixel_options,
                     square_pixel_product="score" if self.reject_square_pixel else None,
                     square_pixel_options=self.square_pixel_options,
+                    moment_product="score" if self.moment_options else None,
+                    moment_options=self.moment_options,
                     output_format=self.output_format,
+                    max_peak_centroid_distance=self.max_peak_centroid_distance,
                     **self.star_rejection_options,
                 )
             except FileNotFoundError:
@@ -944,6 +1003,7 @@ class Detection:
             # Imported here so the pipeline runs without torch when real/bogus is off
             # (torch availability is checked before the subtraction).
             from sidecar import classifier
+
             # Score each catalog in photometry.sidecar.real_bogus.catalogs; each result goes to
             # real_bogus_<catalog>_<diff_pattern>.parquet.
             # Run the CNNs on the same hardware as the subtraction.
@@ -999,8 +1059,10 @@ class Detection:
             names = [names]
         unknown = [n for n in names if n not in self.REAL_BOGUS_CATALOGS]
         if unknown:
-            raise ValueError(f"photometry.sidecar.real_bogus.catalogs: unknown catalog(s) {unknown}; "
-                             f"choose from {list(self.REAL_BOGUS_CATALOGS)}")
+            raise ValueError(
+                f"photometry.sidecar.real_bogus.catalogs: unknown catalog(s) {unknown}; "
+                f"choose from {list(self.REAL_BOGUS_CATALOGS)}"
+            )
         if not reject_known_stars:
             fallback = [n.removeprefix("cleaned_") for n in names]
             if fallback != list(names):
@@ -1468,6 +1530,15 @@ def main():
         help="Reject experimental square-flux single-pixel candidates from cleaned catalogs (default on).",
     )
     parser.add_argument(
+        "--max-peak-centroid-distance",
+        nargs="?",
+        const=util.DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
+        type=float,
+        default=None,
+        metavar="PIXELS",
+        help="Reject cleaned detections farther than PIXELS from their peak (10 if omitted); disabled by default.",
+    )
+    parser.add_argument(
         "--square-pixel-min-snr",
         type=float,
         default=DEFAULT_SQUARE_PIXEL_MIN_SNR,
@@ -1477,13 +1548,46 @@ def main():
         "--square-pixel-min-1-over-3",
         type=float,
         default=DEFAULT_SQUARE_PIXEL_MIN_1_OVER_3,
-        help="Minimum input-image 1x1/3x3 flux ratio for rejection (default %(default)s).",
+        help="Minimum input-image peak-in-3x3 / 3x3 flux ratio for rejection (default %(default)s).",
     )
     parser.add_argument(
         "--square-pixel-min-3-over-5",
         type=float,
         default=DEFAULT_SQUARE_PIXEL_MIN_3_OVER_5,
         help="Minimum input-image 3x3/5x5 flux ratio for rejection (default %(default)s).",
+    )
+    parser.add_argument(
+        "--moment-reference-size",
+        type=float,
+        default=None,
+        metavar="PIXELS2",
+        help="Enable the second-moment cut; point-source Ixx+Iyy in pixels^2 as measured by "
+        "sidecar.source_detection.measure_second_moments on bright stars (detector sampling included, so "
+        "not the optical PSF). Disabled by default.",
+    )
+    parser.add_argument(
+        "--moment-min-snr",
+        type=float,
+        default=DEFAULT_MOMENT_MIN_SNR,
+        help="Minimum |difference r=3 S/N| for the moment cut to be assessed (default %(default)s).",
+    )
+    parser.add_argument(
+        "--moment-min-size-ratio",
+        type=float,
+        default=DEFAULT_MOMENT_MIN_SIZE_RATIO,
+        help="Reject if difference size / reference size is below this (default %(default)s).",
+    )
+    parser.add_argument(
+        "--moment-max-size-ratio",
+        type=float,
+        default=DEFAULT_MOMENT_MAX_SIZE_RATIO,
+        help="Reject if difference size / reference size is above this (default %(default)s).",
+    )
+    parser.add_argument(
+        "--moment-max-ellipticity",
+        type=float,
+        default=DEFAULT_MOMENT_MAX_ELLIPTICITY,
+        help="Reject if difference-image ellipticity exceeds this (default %(default)s).",
     )
     parser.add_argument(
         "--cross-convolve",
@@ -1743,6 +1847,12 @@ def main():
         square_pixel_min_snr=args.square_pixel_min_snr,
         square_pixel_min_1_over_3=args.square_pixel_min_1_over_3,
         square_pixel_min_3_over_5=args.square_pixel_min_3_over_5,
+        moment_reference_size=args.moment_reference_size,
+        moment_min_snr=args.moment_min_snr,
+        moment_min_size_ratio=args.moment_min_size_ratio,
+        moment_max_size_ratio=args.moment_max_size_ratio,
+        moment_max_ellipticity=args.moment_max_ellipticity,
+        max_peak_centroid_distance=args.max_peak_centroid_distance,
         detection_kwargs=detection_kwargs,
         input_star_catalog_path=args.star_catalog,
         resample_method=args.resample_method,
