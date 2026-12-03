@@ -567,10 +567,11 @@ def match_catalog_files(
                         max_radius=Detection.REJECT_MAX_RADIUS,
                     )
                     SNLogger.info(f"Applied pipeline cuts to {path}: {len(cleaned)} detections retained")
+
+                    tables.append(cleaned)
+
                 except ValueError as e:
                     SNLogger.error(f"Failed to apply pipeline cuts to {path}: {e}")
-
-                tables.append(cleaned)
 
     for p, table in zip(input_paths, tables):
         table.meta.update(parse_catalog_path(p))
