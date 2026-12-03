@@ -1291,6 +1291,7 @@ def process_single_catalog_ensemble(catalog_path, fits_path, output_path,
     data.meta["real_bogus_cutout_size"] = cutout_size
 
     write_catalog(data, output_path, overwrite=True, output_format=output_format)
+    SNLogger.info(f"Wrote scored catalog to {output_path} ({output_format})")
 
 
 # ============================================================================
@@ -1653,6 +1654,7 @@ def process_single_catalog_ensemble_3ch(catalog_path, science, template, diff_pa
     data.meta["real_bogus_cutout_size"] = cutout_size
 
     write_catalog(data, output_path, overwrite=True, output_format=output_format)
+    SNLogger.info(f"Wrote scored catalog to {output_path} ({output_format})")
 
 
 def main(argv=None):

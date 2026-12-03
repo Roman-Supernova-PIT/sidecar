@@ -324,6 +324,7 @@ class Detection:
             science_truth, template_truth, science_wcs, template_wcs, offset=50
         )
         write_catalog(truth, difference_truth_path, overwrite=True, output_format=output_format)
+        SNLogger.info(f"Truth catalog saved to {difference_truth_path}")
         return truth
 
     @staticmethod
@@ -382,9 +383,11 @@ class Detection:
         write_catalog(
             transients_to_detection, transients_to_detection_path, overwrite=True, output_format=output_format
         )
+        SNLogger.info(f"Transients to detection catalog saved to {transients_to_detection_path}")
         write_catalog(
             detection_to_transients, detection_to_transients_path, overwrite=True, output_format=output_format
         )
+        SNLogger.info(f"Detection to transients catalog saved to {detection_to_transients_path}")
         return transients_to_detection, detection_to_transients
 
     @staticmethod
@@ -392,6 +395,7 @@ class Detection:
         """Retrieve Gaia DR3 stars covering the science image and save them to star_catalog_path."""
         stars = star_retrieval.retrieve_gaia_stars_for_image(science_image, max_mag=max_mag)
         write_catalog(stars, star_catalog_path, overwrite=True, output_format=output_format)
+        SNLogger.info(f"Star catalog saved to {star_catalog_path}")
         return stars
 
     @staticmethod
@@ -544,6 +548,7 @@ class Detection:
             cleaned_detection = cleaned_detection[~suspects & measurable]
 
         write_catalog(cleaned_detection, cleaned_difference_detection_path, overwrite=True, output_format=output_format)
+        SNLogger.info(f"Cleaned detection catalog saved to {cleaned_difference_detection_path}")
 
         return cleaned_detection
 

@@ -9,6 +9,7 @@ from astropy.table import Table
 # from astroquery.gaia import Gaia
 
 from sidecar.catalog_io import read_catalog
+from snappl.logger import SNLogger
 
 
 def read_star_catalog(path, star_columns=("ra", "dec", "phot_g_mean_mag")):
@@ -122,7 +123,7 @@ def main():
         parser.error("Output catalog must use .ecsv, .parquet, or .pq")
     output_format = "ascii.ecsv" if suffix == ".ecsv" else "parquet"
     stars.write(output, format=output_format, overwrite=True)
-    print(f"Wrote {len(stars)} stars to {output}")
+    SNLogger.info(f"Wrote Gaia catalog of {len(stars)} stars to {output}")
 
 
 if __name__ == "__main__":
