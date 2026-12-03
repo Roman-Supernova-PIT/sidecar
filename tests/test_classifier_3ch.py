@@ -27,8 +27,12 @@ def write_checkpoints(model_dir, image_only=True):
     torch.manual_seed(0)
     for k in range(1, 5):
         model = classifier.ThreeChannelClassifier("densenet121", n_meta=1)
-        ckpt = {"model_state_dict": model.state_dict(), "n_meta": 1, "params": {"dropout": 0.3},
-                "features": {"image_only": image_only, "names": []}}
+        ckpt = {
+            "model_state_dict": model.state_dict(),
+            "n_meta": 1,
+            "params": {"dropout": 0.3},
+            "features": {"image_only": image_only, "names": []},
+        }
         torch.save(ckpt, fam_dir / f"DenseNet121_3ch_meta_Ensemble_Model{k}_best.pth")
 
 
@@ -83,13 +87,18 @@ def test_process_single_catalog_ensemble_3ch(tmp_path, one_family):
         paths.append(path)
     catalog_path = tmp_path / "score_detection.ecsv"
     # The last row is far off the image: it must be labelled invalid, not raise.
-    Table({"id": [1, 2, 3], "x_centroid": [64.0, 20.5, 1000.0], "y_centroid": [64.0, 90.2, 1000.0]}).write(
-        catalog_path)
+    Table({"id": [1, 2, 3], "x_centroid": [64.0, 20.5, 1000.0], "y_centroid": [64.0, 90.2, 1000.0]}).write(catalog_path)
     output_path = tmp_path / "real_bogus_score_detection.ecsv"
 
     classifier.process_single_catalog_ensemble_3ch(
-        catalog_path, *paths, output_path, model_dir=model_dir, device="cpu", output_format="ecsv",
-        version=classifier.VERSION_3CH)
+        catalog_path,
+        *paths,
+        output_path,
+        model_dir=model_dir,
+        device="cpu",
+        output_format="ecsv",
+        version=classifier.VERSION_3CH,
+    )
 
     result = read_catalog(output_path)
     assert list(result["prediction"][:2]) != ["invalid", "invalid"]
@@ -120,14 +129,18 @@ def test_process_single_catalog_ensemble_3ch_arrays_match_paths(tmp_path, one_fa
 
     kwargs = dict(model_dir=model_dir, device="cpu", output_format="ecsv", version=classifier.VERSION_3CH)
     classifier.process_single_catalog_ensemble_3ch(
-        catalog_path, paths["science"], paths["template"], paths["diff"], tmp_path / "from_paths.ecsv", **kwargs)
+        catalog_path, paths["science"], paths["template"], paths["diff"], tmp_path / "from_paths.ecsv", **kwargs
+    )
     classifier.process_single_catalog_ensemble_3ch(
-        catalog_path, images["science"], images["template"], paths["diff"], tmp_path / "from_arrays.ecsv", **kwargs)
+        catalog_path, images["science"], images["template"], paths["diff"], tmp_path / "from_arrays.ecsv", **kwargs
+    )
 
     from_paths = read_catalog(tmp_path / "from_paths.ecsv")
     from_arrays = read_catalog(tmp_path / "from_arrays.ecsv")
-    np.testing.assert_array_equal(np.asarray(from_arrays["real_bogus_score"], dtype=float),
-                                  np.asarray(from_paths["real_bogus_score"], dtype=float))
+    np.testing.assert_array_equal(
+        np.asarray(from_arrays["real_bogus_score"], dtype=float),
+        np.asarray(from_paths["real_bogus_score"], dtype=float),
+    )
 
 
 def test_load_ensemble_3ch_rejects_meta_models(tmp_path, one_family):

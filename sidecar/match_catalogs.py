@@ -136,8 +136,13 @@ def _count_distinct_positions(xy, detector, tolerance, stop_at=None):
 
 
 def match_catalogs(
-    tables, radius=1.0 * u.arcsec, min_matches=2, row_filters=None, min_pixel_separation=None,
-    min_distinct_positions=2, min_distinct_template_positions=1,
+    tables,
+    radius=1.0 * u.arcsec,
+    min_matches=2,
+    row_filters=None,
+    min_pixel_separation=None,
+    min_distinct_positions=2,
+    min_distinct_template_positions=1,
     max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
 ):
     """Cross-match catalogs on ra, dec and keep objects found in enough of them.
@@ -194,7 +199,11 @@ def match_catalogs(
     filtered_tables = [_apply_row_filters(table, normalized_filters) for table in tables]
     filtered_tables = [table[peak_centroid_mask(table, max_peak_centroid_distance)] for table in filtered_tables]
     grouping = _group_detections(
-        filtered_tables, radius, min_matches, min_pixel_separation, min_distinct_positions,
+        filtered_tables,
+        radius,
+        min_matches,
+        min_pixel_separation,
+        min_distinct_positions,
         min_distinct_template_positions,
     )
     if grouping is None:
@@ -245,17 +254,20 @@ def _group_detections(
         )
         template_detector = (
             np.concatenate([_table_detector(t, "template_detector") for t in filtered_tables])
-            if filtered_tables else np.array([], int)
+            if filtered_tables
+            else np.array([], int)
         )
         if min_distinct_template_positions > 1 and np.any(template_detector < 0):
             raise ValueError("template_detector column or metadata is required for distinct template positions")
         template_xy = (
             np.column_stack(
                 [
-                    np.concatenate([np.ma.filled(np.ma.asarray(t["template_x"], dtype=float), np.nan)
-                                    for t in filtered_tables]),
-                    np.concatenate([np.ma.filled(np.ma.asarray(t["template_y"], dtype=float), np.nan)
-                                    for t in filtered_tables]),
+                    np.concatenate(
+                        [np.ma.filled(np.ma.asarray(t["template_x"], dtype=float), np.nan) for t in filtered_tables]
+                    ),
+                    np.concatenate(
+                        [np.ma.filled(np.ma.asarray(t["template_y"], dtype=float), np.nan) for t in filtered_tables]
+                    ),
                 ]
             )
             if filtered_tables
@@ -288,7 +300,9 @@ def _group_detections(
             )
             valid_template = members[np.all(np.isfinite(template_xy[members]), axis=1)]
             n_template_positions = _count_distinct_positions(
-                template_xy[valid_template], template_detector[valid_template], min_pixel_separation,
+                template_xy[valid_template],
+                template_detector[valid_template],
+                min_pixel_separation,
                 min_distinct_template_positions,
             )
             if n_positions < min_distinct_positions or n_template_positions < min_distinct_template_positions:
@@ -383,8 +397,13 @@ def _sources_frame(table, index):
 
 
 def match_catalogs_nested(
-    tables, radius=1.0 * u.arcsec, min_matches=2, row_filters=None, min_pixel_separation=None,
-    min_distinct_positions=2, min_distinct_template_positions=1,
+    tables,
+    radius=1.0 * u.arcsec,
+    min_matches=2,
+    row_filters=None,
+    min_pixel_separation=None,
+    min_distinct_positions=2,
+    min_distinct_template_positions=1,
     max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
 ):
     """Like `match_catalogs`, but keep the per-subtraction rows of every object.
@@ -531,7 +550,11 @@ def match_catalog_files(
                             "science_flags_npix_bad",
                             f"{product}_flags_npix_bad",
                         ],
-                        center_flag_columns=["template_flags_center", "science_flags_center", f"{product}_flags_center"],
+                        center_flag_columns=[
+                            "template_flags_center",
+                            "science_flags_center",
+                            f"{product}_flags_center",
+                        ],
                         center_dq_flags=int(dqflags.pixel.JUMP_DET),
                         snr_column=f"{product}_aper_r3_snr",
                         min_abs_snr=7.0,
@@ -609,7 +632,9 @@ examples:
     parser.add_argument("catalogs", nargs="+", help="Input ECSV or Parquet catalogs with ra, dec columns")
     parser.add_argument("-o", "--output", required=True, help="Output matched catalog")
     parser.add_argument(
-        "--catalog-output-format", choices=OUTPUT_FORMATS, default="ecsv",
+        "--catalog-output-format",
+        choices=OUTPUT_FORMATS,
+        default="ecsv",
         help="Output catalog format (default: %(default)s).",
     )
     parser.add_argument(
@@ -619,20 +644,30 @@ examples:
     )
     parser.add_argument("--star-catalog", help="Reference star catalog; required with --pipeline-cuts.")
     parser.add_argument(
-        "--moment-reference-size", type=float, metavar="PIXELS2",
+        "--moment-reference-size",
+        type=float,
+        metavar="PIXELS2",
         help="Enable the pipeline moment cut with an empirical point-source size; requires --pipeline-cuts.",
     )
     parser.add_argument(
-        "--moment-min-snr", type=float, help="Minimum absolute product r=3 S/N for the moment cut (default 5).",
+        "--moment-min-snr",
+        type=float,
+        help="Minimum absolute product r=3 S/N for the moment cut (default 5).",
     )
     parser.add_argument(
-        "--moment-min-size-ratio", type=float, help="Minimum moment size / reference size (default 0.5).",
+        "--moment-min-size-ratio",
+        type=float,
+        help="Minimum moment size / reference size (default 0.5).",
     )
     parser.add_argument(
-        "--moment-max-size-ratio", type=float, help="Maximum moment size / reference size (default 3).",
+        "--moment-max-size-ratio",
+        type=float,
+        help="Maximum moment size / reference size (default 3).",
     )
     parser.add_argument(
-        "--moment-max-ellipticity", type=float, help="Maximum moment ellipticity (default 0.3).",
+        "--moment-max-ellipticity",
+        type=float,
+        help="Maximum moment ellipticity (default 0.3).",
     )
     parser.add_argument("-r", "--radius", type=float, default=1.0, help="Match radius in arcsec")
     parser.add_argument("-n", "--min-matches", type=int, default=2, help="Minimum number of catalogs per object")

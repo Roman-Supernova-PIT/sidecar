@@ -72,8 +72,9 @@ def test_pipeline_cleaned_catalog_peak_centroid_cut(tmp_path):
     assert len(unchanged) == len(detection)
 
 
-@pytest.mark.parametrize("option,expected", [([], None), (["--max-peak-centroid-distance"], 10),
-                                              (["--max-peak-centroid-distance", "4"], 4)])
+@pytest.mark.parametrize(
+    "option,expected", [([], None), (["--max-peak-centroid-distance"], 10), (["--max-peak-centroid-distance", "4"], 4)]
+)
 def test_pipeline_peak_centroid_cli(monkeypatch, tmp_path, option, expected):
     class TestConfig:
         def value(self, key, default=None):
@@ -93,7 +94,8 @@ def test_pipeline_peak_centroid_cli(monkeypatch, tmp_path, option, expected):
     results = []
     monkeypatch.setattr(Detection, "run_subtractions", lambda self: results.append(self))
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         ["pipeline", "--science-path", "science", "--temp-dir", str(tmp_path), "--output-dir", str(tmp_path), *option],
     )
     pipeline.main()
@@ -202,9 +204,21 @@ def test_reject_stars_cli_nested_parquet(tmp_path, monkeypatch, case):
     star_path = tmp_path / "stars.ecsv"
     write_catalog(stars, star_path, output_format="ecsv")
     monkeypatch.setattr(
-        sys, "argv",
-        ["reject_stars", str(path), str(star_path), "--ra-column", "alpha", "--dec-column", "delta",
-         "--ref-mag", "18", "--max-radius", "30"],
+        sys,
+        "argv",
+        [
+            "reject_stars",
+            str(path),
+            str(star_path),
+            "--ra-column",
+            "alpha",
+            "--dec-column",
+            "delta",
+            "--ref-mag",
+            "18",
+            "--max-radius",
+            "30",
+        ],
     )
     reject_stars_cli.main()
     output = tmp_path / "cleaned_objects.pq"
@@ -218,8 +232,16 @@ def test_reject_stars_cli_nested_parquet(tmp_path, monkeypatch, case):
     pd.testing.assert_frame_equal(actual_sources.reset_index(drop=True), expected_sources.reset_index(drop=True))
     region_file = tmp_path / "cleaned.reg"
     subprocess.run(
-        [sys.executable, "-m", "sidecar.catalog_to_ds9_region_file", str(output),
-         "--peak-value-column", "none", "--ds9-region-path", str(region_file)],
+        [
+            sys.executable,
+            "-m",
+            "sidecar.catalog_to_ds9_region_file",
+            str(output),
+            "--peak-value-column",
+            "none",
+            "--ds9-region-path",
+            str(region_file),
+        ],
         check=True,
     )
     assert region_file.read_text().count("circle(") == len(expected)

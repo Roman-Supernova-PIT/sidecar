@@ -10,7 +10,12 @@ pytest.importorskip("nested_pandas")
 
 from sidecar.candidates import add_object_statistics, main, select_candidates, write_candidates  # noqa: E402
 from sidecar.catalog_io import write_catalog  # noqa: E402
-from sidecar.match_catalogs import match_catalogs_nested, parse_catalog_path, read_nested_catalog, write_nested_catalog  # noqa: E402
+from sidecar.match_catalogs import (
+    match_catalogs_nested,
+    parse_catalog_path,
+    read_nested_catalog,
+    write_nested_catalog,
+)  # noqa: E402
 
 BANDS = ["F062", "F087", "F106", "F129", "F158"]
 

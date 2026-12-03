@@ -152,7 +152,7 @@ def measure_second_moments(data, x, y, background=0.0, mask=None, half_width=DEF
     size = np.full(x.shape, np.nan)
     ellipticity = np.full(x.shape, np.nan)
     h = half_width
-    yy, xx = np.mgrid[-h:h + 1, -h:h + 1].astype(float)
+    yy, xx = np.mgrid[-h : h + 1, -h : h + 1].astype(float)
     for i in range(len(x)):
         if not (np.isfinite(x[i]) and np.isfinite(y[i]) and np.isfinite(bkg[i])):
             continue
@@ -164,10 +164,10 @@ def measure_second_moments(data, x, y, background=0.0, mask=None, half_width=DEF
         good = np.isfinite(stamp)
         if mask is not None:
             good &= ~mask[window]
-        if good.mean() < 0.9 or not good[h - 2:h + 3, h - 2:h + 3].all():
+        if good.mean() < 0.9 or not good[h - 2 : h + 3, h - 2 : h + 3].all():
             continue
         stamp = np.where(good, stamp, 0.0)
-        if stamp[h - 1:h + 2, h - 1:h + 2].sum() < 0:
+        if stamp[h - 1 : h + 2, h - 1 : h + 2].sum() < 0:
             stamp = -stamp
         result = _windowed_moments(stamp, xx, yy, x[i] - xi, y[i] - yi, niter)
         if result is not None:
@@ -310,8 +310,11 @@ def find_square_pixel_suspects(
     def input_values(suffix):
         return np.where(positive, values(f"science_{suffix}"), values(f"template_{suffix}"))
 
-    missing = [f"{image}_square_peak_3_over_3" for image in ("science", "template")
-               if f"{image}_square_peak_3_over_3" not in catalog.colnames]
+    missing = [
+        f"{image}_square_peak_3_over_3"
+        for image in ("science", "template")
+        if f"{image}_square_peak_3_over_3" not in catalog.colnames
+    ]
     if missing:
         raise ValueError(
             f"Square-pixel rejection requires {', '.join(missing)}; "

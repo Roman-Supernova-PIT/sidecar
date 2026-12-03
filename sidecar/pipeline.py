@@ -1003,6 +1003,7 @@ class Detection:
             # Imported here so the pipeline runs without torch when real/bogus is off
             # (torch availability is checked before the subtraction).
             from sidecar import classifier
+
             # Score each catalog in photometry.sidecar.real_bogus.catalogs; each result goes to
             # real_bogus_<catalog>_<diff_pattern>.parquet.
             # Run the CNNs on the same hardware as the subtraction.
@@ -1058,8 +1059,10 @@ class Detection:
             names = [names]
         unknown = [n for n in names if n not in self.REAL_BOGUS_CATALOGS]
         if unknown:
-            raise ValueError(f"photometry.sidecar.real_bogus.catalogs: unknown catalog(s) {unknown}; "
-                             f"choose from {list(self.REAL_BOGUS_CATALOGS)}")
+            raise ValueError(
+                f"photometry.sidecar.real_bogus.catalogs: unknown catalog(s) {unknown}; "
+                f"choose from {list(self.REAL_BOGUS_CATALOGS)}"
+            )
         if not reject_known_stars:
             fallback = [n.removeprefix("cleaned_") for n in names]
             if fallback != list(names):

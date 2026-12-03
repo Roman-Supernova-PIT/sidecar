@@ -155,7 +155,12 @@ def test_pipeline_cuts_are_applied_before_matching(tmp_path, product, use_moment
     stars = Table({"ra": [11.0], "dec": [0.0], "phot_g_mean_mag": [17.0]})
     output = tmp_path / "matched.parquet"
     matched = match_catalog_files(
-        paths, output, min_matches=2, output_format="parquet", pipeline_cuts=product, star_catalog=stars,
+        paths,
+        output,
+        min_matches=2,
+        output_format="parquet",
+        pipeline_cuts=product,
+        star_catalog=stars,
         max_peak_centroid_distance=None,
         moment_options={"reference_size": 1.0, "min_size_ratio": 0.7} if use_moments else None,
     )
@@ -180,18 +185,36 @@ def test_moment_cli_options_are_forwarded(monkeypatch, tmp_path):
     monkeypatch.setattr(star_retrieval, "read_star_catalog", lambda path: Table())
     monkeypatch.setattr(module, "match_catalog_files", lambda *args, **kwargs: calls.append(kwargs) or Table())
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         [
-            "match_catalogs", "input.parquet", "-o", str(tmp_path / "matched.ecsv"),
-            "--pipeline-cuts", "simple_diff", "--star-catalog", "stars.parquet",
-            "--moment-reference-size", "1.0", "--moment-min-size-ratio", "0.7",
-            "--moment-max-size-ratio", "3", "--moment-max-ellipticity", "0.3", "--moment-min-snr", "5",
+            "match_catalogs",
+            "input.parquet",
+            "-o",
+            str(tmp_path / "matched.ecsv"),
+            "--pipeline-cuts",
+            "simple_diff",
+            "--star-catalog",
+            "stars.parquet",
+            "--moment-reference-size",
+            "1.0",
+            "--moment-min-size-ratio",
+            "0.7",
+            "--moment-max-size-ratio",
+            "3",
+            "--moment-max-ellipticity",
+            "0.3",
+            "--moment-min-snr",
+            "5",
         ],
     )
     module.main()
     assert calls[0]["moment_options"] == {
-        "reference_size": 1.0, "min_size_ratio": 0.7, "max_size_ratio": 3.0,
-        "max_ellipticity": 0.3, "min_snr": 5.0,
+        "reference_size": 1.0,
+        "min_size_ratio": 0.7,
+        "max_size_ratio": 3.0,
+        "max_ellipticity": 0.3,
+        "min_snr": 5.0,
     }
 
 
@@ -199,7 +222,8 @@ def test_moment_cli_threshold_requires_reference(monkeypatch, tmp_path, capsys):
     from sidecar import match_catalogs as module
 
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         ["match_catalogs", "input.parquet", "-o", str(tmp_path / "matched.ecsv"), "--moment-min-size-ratio", "0.7"],
     )
     with pytest.raises(SystemExit):
@@ -230,12 +254,14 @@ def test_peak_centroid_cut_precedes_grouping_and_pixel_separation():
 def test_peak_centroid_cut_boundary_and_invalid():
     from sidecar.util import peak_centroid_mask
 
-    table = Table({
-        "x_peak": [0.0, 0.0, 0.0, 0.0],
-        "y_peak": [0.0, 0.0, 0.0, 0.0],
-        "x_centroid": MaskedColumn([6.0, 6.01, np.nan, 0.0], mask=[False, False, False, True]),
-        "y_centroid": [8.0, 8.0, 0.0, 0.0],
-    })
+    table = Table(
+        {
+            "x_peak": [0.0, 0.0, 0.0, 0.0],
+            "y_peak": [0.0, 0.0, 0.0, 0.0],
+            "x_centroid": MaskedColumn([6.0, 6.01, np.nan, 0.0], mask=[False, False, False, True]),
+            "y_centroid": [8.0, 8.0, 0.0, 0.0],
+        }
+    )
     assert peak_centroid_mask(table, 10).tolist() == [True, False, False, False]
     for bad in (-1, np.nan, np.inf):
         with pytest.raises(ValueError, match="max_peak_centroid_distance"):
