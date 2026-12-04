@@ -22,6 +22,8 @@ from roman_datamodels import dqflags
 from sfft.SpaceSFFTFlow import SpaceSFFT_Flow
 from sidecar.star_retrieval import retrieve_gaia_stars_for_image
 from snappl.psf import PSF
+from snappl.logger import SNLogger
+
 
 # dqflags.pixel.DO_NOT_USE + dqflags.pixel.NONLINEAR + dqflags.pixel.HOT,
 # Data quality flags
@@ -750,7 +752,9 @@ class Pipeline:
 
         if self.save_debug_products:
             fits.writeto(self.science_psf_path, science_psf, overwrite=True)
+            SNLogger.info(f"Saved science PSF to {self.science_psf_path}")
             fits.writeto(self.template_psf_path, template_psf, overwrite=True)
+            SNLogger.info(f"Saved template PSF to {self.template_psf_path}")
 
         # Interpolate over bad pixels in the science and template images before sky subtraction and source detection.
         # This is to avoid bad pixels in the images being convolved out to look like sources
@@ -794,6 +798,7 @@ class Pipeline:
                 flags=self.science_image.flags,
                 mask=science_detmask_data,
             )
+            SNLogger.info(f"Saved science sky-subtracted image to {self.science_debug_path}")
             _save_products_as_fits(
                 path=self.template_debug_path,
                 hdr=template_hdr,
@@ -802,7 +807,7 @@ class Pipeline:
                 flags=self.template_image.flags,
                 mask=template_detmask_data,
             )
-
+            SNLogger.info(f"Saved template sky-subtracted image to {self.template_debug_path}")
         if self.pre_smooth_sigma is not None:
             sigma = self.pre_smooth_sigma
             kernel = self.pre_smooth_kernel
@@ -878,7 +883,7 @@ class Pipeline:
             mask=diff_interpolated_mask,
             coverage_mask=no_coverage,
         )
-
+        SNLogger.info(f"Saved decorrelated difference image to {self.decorr_diff_path}")
         _save_products_as_fits(
             path=self.score_image_path,
             hdr=sfftifier.hdr_target,
@@ -888,7 +893,9 @@ class Pipeline:
             mask=diff_interpolated_mask,
             coverage_mask=no_coverage,
         )
+        SNLogger.info(f"Saved score image to {self.score_image_path}")
         fits.writeto(self.decorr_psf_path, decorr_psf, header=None, overwrite=True)
+        SNLogger.info(f"Saved decorrelated PSF to {self.decorr_psf_path}")
 
         _save_products_as_fits(
             path=self.diff_path,
@@ -899,6 +906,7 @@ class Pipeline:
             mask=diff_interpolated_mask,
             coverage_mask=no_coverage,
         )
+        SNLogger.info(f"Saved difference image to {self.diff_path}")
 
         if self.keep_real_bogus_3ch_inputs or self.save_debug_products:
             # Template resampled onto the science grid (before any cross-convolution), as SFFT subtracted it.
@@ -920,6 +928,7 @@ class Pipeline:
                 noise=np.sqrt(sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.PixA_resamp_objectVar))),
                 mask=template_detmask_data,
             )
+            SNLogger.info(f"Saved resampled template image to {self.resamp_template_path}")
 
         # Write out masked aray to check if we're passing good stamps to SFFT.
         # This is a little involved because we're re-running a bit of the prep code
@@ -963,12 +972,14 @@ class Pipeline:
                 header=sfftifier.hdr_target,
                 overwrite=True,
             )
+            SNLogger.info(f"Saved masked resampled template image to {self.mask_cresamp_template_path}")
             fits.writeto(
                 self.mask_ctarget_science_path,
                 sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(PixA_mCtarget)),
                 header=sfftifier.hdr_target,
                 overwrite=True,
             )
+            SNLogger.info(f"Saved masked science image to {self.mask_ctarget_science_path}")
 
         if self.save_debug_products:
             fits.writeto(
@@ -977,6 +988,7 @@ class Pipeline:
                 header=sfftifier.hdr_target,
                 overwrite=True,
             )
+            SNLogger.info(f"Saved matching kernel to {self.match_kernel_debug_path}")
 
             if sfftifier.CROSS_CONVOLVED:
                 simple_diff = sfftifier.PixA_Ctarget - sfftifier.PixA_Cresamp_object
@@ -995,3 +1007,4 @@ class Pipeline:
                 mask=diff_interpolated_mask,
                 coverage_mask=no_coverage,
             )
+            SNLogger.info(f"Saved simple difference image to {self.simple_diff_path}")

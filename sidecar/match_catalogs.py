@@ -596,6 +596,7 @@ def match_catalog_files(
         max_peak_centroid_distance=max_peak_centroid_distance,
     )
     write_catalog(matched, output_path, overwrite=overwrite, output_format=output_format)
+    SNLogger.info(f"Matched catalog saved to {output_path}")
     if nested_output_path is not None:
         write_nested_catalog(
             match_catalogs_nested(
@@ -610,6 +611,8 @@ def match_catalog_files(
             ),
             nested_output_path,
         )
+        SNLogger.info(f"Nested matched catalog saved to {nested_output_path}")
+
     return matched
 
 

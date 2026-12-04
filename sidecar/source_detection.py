@@ -790,4 +790,5 @@ def detect_and_measure_sources(
     catalog = measure_sources(detections, measurement_images, **measure_kwargs)
     if catalog_save_path is not None:
         write_catalog(catalog, catalog_save_path, overwrite=overwrite, output_format=output_format)
+        SNLogger.info(f"Catalog saved to {catalog_save_path}")
     return catalog
