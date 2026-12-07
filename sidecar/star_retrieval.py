@@ -108,16 +108,26 @@ def main():
     from snappl.image import RomanDatamodelImage
 
     parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("image_path", type=str, help="ASDF image to cover.")
+    parser.add_argument("--image_path", default=None, type=str, help="ASDF image to cover.")
+    parser.add_argument("--ra", default=None, type=float, help="RA (deg) of center for cone search.")
+    parser.add_argument("--dec", default=None, type=float, help="Dec (deg) of center for cone search.")
+    parser.add_argument("--radius", default=None, type=float, help="Radius (deg) of cone search.")
     parser.add_argument(
         "-o", "--output", type=str, default=None, help="Output catalog.  Default: <image stem>_gaia.parquet"
     )
     parser.add_argument("--max-mag", type=float, default=None, help="Only include stars with G brighter than this.")
     args = parser.parse_args()
 
-    output = args.output or Path(args.image_path).with_suffix("").name + "_gaia.parquet"
-    image = RomanDatamodelImage(args.image_path, no_base_path=True)
-    stars = retrieve_gaia_stars_for_image(image, max_mag=args.max_mag)
+    if args.image_path is not None:
+        output = args.output or Path(args.image_path).with_suffix("").name + "_gaia.parquet"
+        image = RomanDatamodelImage(args.image_path, no_base_path=True)
+        stars = retrieve_gaia_stars_for_image(image, max_mag=args.max_mag)
+    else:
+        if args.ra is None or args.dec is None or args.radius is None:
+            parser.error("If --image_path is not provided, --ra, --dec, and --radius must be specified.")
+        output = args.output or f"gaia_{args.ra:.6f}_{args.dec:.6f}_{args.radius:.6f}.parquet"
+        stars = retrieve_gaia_stars(args.ra, args.dec, args.radius * u.deg, max_mag=args.max_mag)
+
     suffix = Path(output).suffix.lower()
     if suffix not in (".ecsv", ".parquet", ".pq"):
         parser.error("Output catalog must use .ecsv, .parquet, or .pq")
