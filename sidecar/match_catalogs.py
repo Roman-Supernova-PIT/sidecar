@@ -13,6 +13,7 @@ By default, the cut ``template_in_bounds == True`` is always applied.
 """
 
 import argparse
+import csv
 import operator
 import os
 import re
@@ -28,7 +29,12 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from sidecar.catalog_io import OUTPUT_FORMATS, read_catalogs, write_catalog
-from sidecar.util import DEFAULT_MAX_PEAK_CENTROID_DISTANCE, peak_centroid_mask, validate_peak_centroid_distance
+from sidecar.util import (
+    DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
+    get_observation_id_sca_band_from_image_path,
+    peak_centroid_mask,
+    validate_peak_centroid_distance,
+)
 from snappl.logger import SNLogger
 
 DEFAULT_ROW_FILTERS = (("template_in_bounds", "==", True),)
@@ -372,6 +378,63 @@ def make_object_id(ra, dec):
     return f"J{ra:09.5f}{dec:+09.5f}"
 
 
+def _read_image_pairs(path):
+    """Index the original science and template filenames by subtraction identity."""
+    pairs = {}
+    with open(path, newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not {"science_filename", "template_filename"} <= set(reader.fieldnames or ()):
+            raise ValueError(f"{path} must have science_filename and template_filename columns")
+        for row in reader:
+            science, template = row["science_filename"], row["template_filename"]
+            if not science or not template:
+                raise ValueError(f"Missing image filename in {path}, line {reader.line_num}")
+            key = (
+                get_observation_id_sca_band_from_image_path(science),
+                get_observation_id_sca_band_from_image_path(template),
+            )
+            value = (science, template)
+            if key in pairs and pairs[key] != value:
+                raise ValueError(f"Ambiguous image pair for {key} in {path}: {pairs[key]} and {value}")
+            pairs[key] = value
+    return pairs
+
+
+def _add_image_metadata(tables, paths, pairs_path, image_dir):
+    """Attach metadata from the indexed original science images to each table."""
+    from snappl.image import RomanDatamodelImage
+
+    pairs = _read_image_pairs(pairs_path)
+    cache = {}
+    for table, catalog_path in zip(tables, paths):
+        match = _CATALOG_NAME_RE.match(Path(catalog_path).stem)
+        if match is None:
+            raise ValueError(f"Cannot identify image pair from catalog filename: {catalog_path}")
+        info = match.groupdict()
+        key = (
+            (info["science_id"], int(info["detector"]), info["band"]),
+            (info["template_id"], int(info["template_detector"]), info["template_band"]),
+        )
+        if key not in pairs:
+            raise ValueError(f"No image pair in {pairs_path} for catalog {catalog_path}")
+        science, template = pairs[key]
+        science_path = Path(image_dir) / science
+        template_path = Path(image_dir) / template
+        if not science_path.is_file():
+            raise FileNotFoundError(f"Science image for {catalog_path} not found: {science_path}")
+        if not template_path.is_file():
+            raise FileNotFoundError(f"Template image for {catalog_path} not found: {template_path}")
+        if science_path not in cache:
+            image = RomanDatamodelImage(science_path, no_base_path=True)
+            band, sca, mjd = image.band, image.sca, image.mjd
+            if band != key[0][2] or sca != key[0][1] or mjd is None or not np.isfinite(mjd):
+                raise ValueError(f"Science metadata does not match {catalog_path}: band={band}, sca={sca}, mjd={mjd}")
+            cache[science_path] = {"band": band, "sca": sca, "mjd": float(mjd)}
+        table.meta.update(cache[science_path])
+        table.meta["science_image_basename"] = science_path.name
+        table.meta["template_image_basename"] = template_path.name
+
+
 def _sources_frame(table, index):
     """One table's rows as a DataFrame with the identifying columns added."""
     frame = table.to_pandas()
@@ -383,12 +446,16 @@ def _sources_frame(table, index):
         "source_id": [make_source_id(kind, sub_id, i) for i in ids],
         "catalog_kind": kind,
         "subtraction_id": sub_id,
-        "band": meta.get("band"),
         "science_id": meta.get("science_id"),
         "template_id": meta.get("template_id"),
     }
     for position, (key, value) in enumerate(identity.items()):
         frame.insert(position, key, value)
+    for key in ("band", "mjd", "sca", "science_image_basename", "template_image_basename"):
+        if key in meta or key not in frame:
+            frame[key] = meta.get(key)
+    if "sca" not in meta and frame["sca"].isna().all():
+        frame["sca"] = _table_detector(table)
     if "detector" not in frame:
         frame["detector"] = _table_detector(table)
     if "template_detector" not in frame:
@@ -418,8 +485,9 @@ def match_catalogs_nested(
         input order) with columns 'ra', 'dec' (mean, degrees), 'n_match', 'n_sources' and
         a nested column ``sources``: one row per source with all catalog columns plus
         'source_id' (`make_source_id`), 'catalog_kind', 'subtraction_id', 'band',
-        'science_id', 'template_id', 'detector' and 'template_detector' (from columns or
-        ``table.meta``; set by `match_catalog_files` from file names). ``obj['sources']`` is the per-object
+        'science_id', 'template_id', 'detector', 'template_detector', 'sca', 'mjd',
+        'science_image_basename' and 'template_image_basename' (from columns or
+        ``table.meta``). ``obj['sources']`` is the per-object
         table; ``nf['sources'].nest.to_flat()`` is every source with its ``object_id`` index.
     """
     from nested_pandas import NestedFrame
@@ -505,6 +573,8 @@ def match_catalog_files(
     star_catalog=None,
     max_peak_centroid_distance=DEFAULT_MAX_PEAK_CENTROID_DISTANCE,
     moment_options=None,
+    image_pairs_path=None,
+    image_dir=None,
 ):
     """Read ECSV or Parquet catalogs, match them with `match_catalogs`, and write the result.
 
@@ -520,12 +590,20 @@ def match_catalog_files(
     Existing cleaned catalogs cannot recover rows removed by earlier processing.
     `moment_options`, if supplied, enables the pipeline's moment cut and contains
     its reference size and optional thresholds. It requires `pipeline_cuts`.
+    When writing nested output, `image_pairs_path` and `image_dir` provide original
+    Roman ASDF filenames and science image metadata. Without them, the filenames
+    and MJD are unavailable; band and SCA are derived from catalog metadata.
     """
     input_paths = list(input_paths)
     if moment_options is not None and pipeline_cuts is None:
         raise ValueError("moment_options requires pipeline_cuts")
+    if (image_pairs_path is None) != (image_dir is None):
+        raise ValueError("image_pairs_path and image_dir must be supplied together")
+    if image_pairs_path is not None and nested_output_path is None:
+        raise ValueError("image metadata requires nested_output_path")
     if pipeline_cuts is None:
         tables = read_catalogs(input_paths, n_jobs=n_jobs)
+        table_paths = input_paths
     else:
         if pipeline_cuts not in ("simple_diff", "score"):
             raise ValueError(f"Unsupported pipeline cuts product: {pipeline_cuts!r}")
@@ -537,6 +615,7 @@ def match_catalog_files(
 
         product = pipeline_cuts
         tables = []
+        table_paths = []
         with tempfile.TemporaryDirectory(prefix="sidecar-match-cuts-") as temp_dir:
             for path in input_paths:
                 try:
@@ -569,11 +648,12 @@ def match_catalog_files(
                     SNLogger.info(f"Applied pipeline cuts to {path}: {len(cleaned)} detections retained")
 
                     tables.append(cleaned)
+                    table_paths.append(path)
 
                 except ValueError as e:
                     SNLogger.error(f"Failed to apply pipeline cuts to {path}: {e}")
 
-    for p, table in zip(input_paths, tables):
+    for p, table in zip(table_paths, tables):
         table.meta.update(parse_catalog_path(p))
         # Add detector numbers from the file name if not already in the table.
         detectors = _detectors_from_path(p)
@@ -584,6 +664,12 @@ def match_catalog_files(
             table.meta["detector"] = detector
         if template_detector is not None and "template_detector" not in table.colnames:
             table.meta["template_detector"] = template_detector
+
+    if nested_output_path is not None:
+        if image_pairs_path is None:
+            SNLogger.warning("No image pair index provided; nested source image basenames and MJD may be missing")
+        else:
+            _add_image_metadata(tables, table_paths, image_pairs_path, image_dir)
 
     matched = match_catalogs(
         tables,
@@ -730,7 +816,17 @@ examples:
         metavar="PARQUET",
         help="Also write a nested Parquet catalog: one row per object with its per-subtraction sources nested.",
     )
+    parser.add_argument(
+        "--image-pairs", help="CSV with science_filename and template_filename columns; used for nested metadata."
+    )
+    parser.add_argument(
+        "--image-dir", help="Directory containing the indexed original Roman ASDF images; requires --image-pairs."
+    )
     args = parser.parse_args()
+    if bool(args.image_pairs) != bool(args.image_dir):
+        parser.error("--image-pairs and --image-dir must be supplied together")
+    if args.image_pairs and not args.nested_output:
+        parser.error("--image-pairs requires --nested-output")
     if args.pipeline_cuts and not args.star_catalog:
         parser.error("--pipeline-cuts requires --star-catalog")
     if args.star_catalog and not args.pipeline_cuts:
@@ -776,6 +872,8 @@ examples:
         star_catalog=stars,
         max_peak_centroid_distance=args.max_peak_centroid_distance,
         moment_options=moment_options,
+        image_pairs_path=args.image_pairs,
+        image_dir=args.image_dir,
     )
     SNLogger.info(f"Wrote {len(matched)} objects to {args.output}")
 

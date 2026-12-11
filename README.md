@@ -241,6 +241,8 @@ sidecar/examples/perlmutter/test_sidecar_asdf_manualrdm.sh
 - Detection: Find positive and negative peaks in background-subtracted difference and score images using a
   local background-RMS threshold (5 times the local RMS by default); catalog `peak_value` is background-subtracted.
   Subtraction products store SFFT's blank-region mask in a separate `NO_COVERAGE` FITS extension.
+  Difference, decorrelated difference, score, and simple-difference FITS headers contain `SCIFILE` and
+  `TMPFILE`, the basenames of the science and template input images.
 - Cleaned catalogs are written when known-star rejection is enabled. By default, stars with Gaia G
   magnitude 16.5 or fainter use a 5 arcsec rejection radius; for brighter stars the radius is
   `min(60, 5 * 10**(0.2 * (16.5 - G)))` arcsec. Nonempty star catalogs must include
@@ -344,6 +346,30 @@ Previously removed detections cannot be recovered.
 `sidecar.candidates` reads a nested Parquet catalog from `--nested-output` and writes the selected
 objects, statistics, and their full `sources` light curves as nested Parquet. Its optional DS9
 region file remains a separate `.reg` file.
+
+For Roman ASDF inputs, supply `--image-pairs pairs.csv --image-dir /path/to/images` together
+with `--nested-output`. The CSV must contain `science_filename` and `template_filename`,
+identifying the original image used for each subtraction. Nested source rows then include
+`science_image_basename`, `template_image_basename`, `sca`, `band`, and `mjd`; MJD is the
+science exposure midpoint, and SCA and band also come from the science image. Missing or
+ambiguous pairs and inconsistent science metadata are errors. Without the image index, MJD
+and basenames may be missing; band and detector information can still come from catalog names.
+Existing nested catalogs must be regenerated to add these columns.
+
+To plot difference flux for one object or every object
+in a nested catalog (requires Matplotlib):
+
+```bash
+python -m sidecar.plot_matched matched_nested.parquet --object-id 'OBJECT_ID' --output-dir lightcurves
+python -m sidecar.plot_matched matched_nested.parquet --output-dir lightcurves
+```
+
+The PNG files are named by object ID. The default flux column is `simple_diff_aper_r3_flux`.
+Use `--flux-column COLUMN` to select the exact column, or use `--diff-prefix score` and
+`--aperture r2` or `--aperture r5` to select another aperture. `--flux-column` takes
+precedence over both. Error bars use `COLUMN_err` if available. The time axis shows MJD - 61000.
+Without an `mjd` column in the sources, the plots use subtraction IDs in sorted order, not elapsed time. The Python
+function `sidecar.plot_matched.plot_lightcurves_from_file` offers the same interface.
 
 ### Example: Multi-Filter Matching
 

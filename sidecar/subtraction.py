@@ -873,10 +873,13 @@ class Pipeline:
         diff_flags = self.science_image.flags
         diff_interpolated_mask = science_image_interpolated_mask
         no_coverage = sfftifier.op.asnumpy(sfftifier.op.transpose_if_needed(sfftifier.BlankMask))
+        diff_header = sfftifier.hdr_target.copy()
+        diff_header["SCIFILE"] = self.science_name
+        diff_header["TMPFILE"] = self.template_name
 
         _save_products_as_fits(
             path=self.decorr_diff_path,
-            hdr=sfftifier.hdr_target,
+            hdr=diff_header,
             data=decorr_diff,
             noise=diff_noise,
             flags=diff_flags,
@@ -886,7 +889,7 @@ class Pipeline:
         SNLogger.info(f"Saved decorrelated difference image to {self.decorr_diff_path}")
         _save_products_as_fits(
             path=self.score_image_path,
-            hdr=sfftifier.hdr_target,
+            hdr=diff_header,
             data=score_image,
             noise=diff_noise,
             flags=diff_flags,
@@ -899,7 +902,7 @@ class Pipeline:
 
         _save_products_as_fits(
             path=self.diff_path,
-            hdr=sfftifier.hdr_target,
+            hdr=diff_header,
             data=diff,
             noise=diff_noise,
             flags=diff_flags,
@@ -1000,7 +1003,7 @@ class Pipeline:
 
             _save_products_as_fits(
                 path=self.simple_diff_path,
-                hdr=sfftifier.hdr_target,
+                hdr=diff_header,
                 data=simple_diff,
                 noise=diff_noise,
                 flags=diff_flags,

@@ -1,4 +1,4 @@
-"""Plot difference, science and template flux "light curves" of matched objects.
+"""Plot difference-flux light curves of matched objects.
 
 Works on the nested catalog from `sidecar.match_catalogs.match_catalogs_nested`
 (or `read_nested_catalog`), including any subset made with ``.query``:
@@ -7,16 +7,20 @@ Works on the nested catalog from `sidecar.match_catalogs.match_catalogs_nested`
     bright = nf.query("n_match >= 5 and sources.simple_diff_aper_r3_flux > 1")
     plot_lightcurves(bright, outdir="lightcurves")
 
-The catalogs carry no observation time, so unless the sources have an 'mjd'
-column the x axis is the image ID (science or template ID), in sorted order.
+The x axis is science MJD minus 61000 when available for every source;
+otherwise it is the subtraction ID, in sorted order.
+
+    python -m sidecar.plot_matched matched_nested.parquet --object-id OBJECT_ID
+    python -m sidecar.plot_matched matched_nested.parquet --output-dir lightcurves
 """
 
+import argparse
 from pathlib import Path
 
-import numpy as np
+from snappl.logger import SNLogger
 
 DIFF_PREFIX = "simple_diff"
-PANELS = (("diff", "Difference"), ("science", "Science"), ("template", "Template"))
+MJD_OFFSET = 61000
 
 
 def _flux_columns(prefix, aperture):
@@ -27,7 +31,7 @@ def lightcurve_tables(sources, aperture="r3", diff_prefix=DIFF_PREFIX):
     """Split one object's sources into diff, science and template flux tables.
 
     Each science (template) image appears in several subtractions, so the science
-    (template) table has one row per distinct image and band, not per source.
+    (template) table has one row per distinct image, band and detector, not per source.
 
     Parameters
     ----------
@@ -52,58 +56,81 @@ def lightcurve_tables(sources, aperture="r3", diff_prefix=DIFF_PREFIX):
         for col in (flux_col, err_col):
             if col not in sources:
                 raise KeyError(f"Column {col!r} not found in the sources")
-        table = sources[["band", id_col, flux_col, err_col] + (["mjd"] if "mjd" in sources else [])]
+        detector_col = {"science": "detector", "template": "template_detector"}.get(key)
+        columns = ["band", id_col, flux_col, err_col]
+        if "mjd" in sources:
+            columns.append("mjd")
+        if detector_col in sources:
+            columns.append(detector_col)
+        table = sources[columns]
         table = table.rename(columns={id_col: "image_id", flux_col: "flux", err_col: "flux_err"})
         if key != "diff":
-            table = table.drop_duplicates(subset=["image_id", "band"])
+            identity = ["image_id", "band"] + ([detector_col] if detector_col in table else [])
+            table = table.drop_duplicates(subset=identity)
+            if detector_col in table:
+                table = table.copy()
+                has_detector = table[detector_col].notna()
+                table.loc[has_detector, "image_id"] = (
+                    table.loc[has_detector, "image_id"].astype(str)
+                    + "_WFI"
+                    + table.loc[has_detector, detector_col].astype(int).astype(str)
+                )
         tables[key] = table.sort_values("image_id").reset_index(drop=True)
     return tables
 
 
-def plot_lightcurve(sources, object_id=None, aperture="r3", diff_prefix=DIFF_PREFIX, axes=None):
-    """Plot diff, science and template flux of one object; returns the matplotlib Figure.
+def plot_lightcurve(sources, object_id=None, aperture="r3", diff_prefix=DIFF_PREFIX, axes=None, flux_column=None):
+    """Plot difference flux of one object; returns the matplotlib Figure.
 
-    Points are coloured by band.  `axes` may be three existing Axes (diff, science, template).
-    Note that the quoted diff flux errors can be several times too large (see the empirical
-    scatter on empty sky) so significance is best judged from the scatter of the points.
+    Points are colored by band. If `flux_column` is None, use the column determined
+    by `diff_prefix` and `aperture`. If present, ``<flux_column>_err`` is plotted
+    as the uncertainty. `axes` may be an existing Axes or a sequence of Axes;
+    only the first is used. Difference-flux errors may overestimate the empirical
+    scatter on empty sky.
     """
     import matplotlib.pyplot as plt
 
-    tables = lightcurve_tables(sources, aperture=aperture, diff_prefix=diff_prefix)
+    if flux_column is None:
+        flux_column = _flux_columns(diff_prefix, aperture)[0]
+    if flux_column not in sources:
+        raise KeyError(f"Column {flux_column!r} not found in the sources")
+    error_column = f"{flux_column}_err"
+    table = sources.sort_values("subtraction_id")
     if axes is None:
-        fig, axes = plt.subplots(3, 1, figsize=(8, 8), sharey=True)
+        fig, ax = plt.subplots(figsize=(8, 4))
     else:
-        fig = axes[0].figure
+        ax = axes if hasattr(axes, "figure") else axes[0]
+        fig = ax.figure
 
-    bands = sorted(set(sources["band"].dropna())) or [None]
-    colors = {band: f"C{i}" for i, band in enumerate(bands)}
-    for ax, (key, title) in zip(axes, PANELS):
-        table = tables[key]
-        use_mjd = "mjd" in table and table["mjd"].notna().all()
-        # Without times, place the images at equal spacing in ID order.
-        ids = list(dict.fromkeys(table["image_id"]))
-        x = table["mjd"] if use_mjd else table["image_id"].map({i: n for n, i in enumerate(ids)})
-        for band in bands:
-            sel = (table["band"] == band) if band is not None else np.ones(len(table), bool)
-            ax.errorbar(
-                x[sel],
-                table["flux"][sel],
-                table["flux_err"][sel],
-                fmt="o",
-                ms=4,
-                color=colors[band],
-                label=band,
-                capsize=2,
-            )
-        ax.axhline(0, color="gray", lw=0.5)
-        ax.set_ylabel(f"{title} flux ({aperture})")
-        if not use_mjd:
-            ax.set_xticks(range(len(ids)))
-            ax.set_xticklabels([_short_id(i) for i in ids], rotation=60, ha="right", fontsize=6)
-    axes[0].legend(title="band", ncol=len(bands), fontsize=8)
+    bands = sorted(set(table["band"].dropna()))
+    if table["band"].isna().any():
+        bands.append(None)
+    use_mjd = "mjd" in table and table["mjd"].notna().all()
+    ids = list(dict.fromkeys(table["subtraction_id"]))
+    x = table["mjd"] - MJD_OFFSET if use_mjd else table["subtraction_id"].map({i: n for n, i in enumerate(ids)})
+    for i, band in enumerate(bands):
+        sel = table["band"].isna() if band is None else table["band"] == band
+        errors = table.loc[sel, error_column] if error_column in table else None
+        ax.errorbar(
+            x[sel], table.loc[sel, flux_column], errors, fmt="o", ms=4,
+            color=f"C{i % 10}", label="unknown" if band is None else band, capsize=2,
+        )
+    ax.axhline(0, color="gray", lw=0.5)
+    ax.set_ylabel(flux_column)
+    if use_mjd:
+        from matplotlib.ticker import ScalarFormatter
+
+        formatter = ScalarFormatter(useOffset=False)
+        formatter.set_scientific(False)
+        ax.xaxis.set_major_formatter(formatter)
+    else:
+        ax.set_xticks(range(len(ids)))
+        ax.set_xticklabels([_short_id(i) for i in ids], rotation=60, ha="right", fontsize=6)
+    if bands:
+        ax.legend(title="band", ncol=len(bands), fontsize=8)
     if object_id is not None:
-        axes[0].set_title(str(object_id))
-    axes[-1].set_xlabel("MJD" if "mjd" in tables["diff"] else "image ID")
+        ax.set_title(str(object_id))
+    ax.set_xlabel(f"MJD - {MJD_OFFSET}" if use_mjd else "subtraction ID")
     fig.tight_layout()
     return fig
 
@@ -115,7 +142,8 @@ def _short_id(image_id):
 
 
 def plot_lightcurves(
-    matched, object_ids=None, max_objects=25, outdir=None, aperture="r3", diff_prefix=DIFF_PREFIX, dpi=100
+    matched, object_ids=None, max_objects=25, outdir=None, aperture="r3", diff_prefix=DIFF_PREFIX, dpi=100,
+    flux_column=None,
 ):
     """Plot the light curves of every object in a matched (nested) catalog or query result.
 
@@ -130,6 +158,8 @@ def plot_lightcurves(
     outdir : str or Path, optional
         If given, save ``<object_id>.png`` there and close each figure; otherwise
         the figures are returned for display.
+    flux_column : str, optional
+        Exact difference-flux column; overrides `aperture` and `diff_prefix`.
 
     Returns
     -------
@@ -149,7 +179,8 @@ def plot_lightcurves(
     results = []
     for object_id in ids:
         fig = plot_lightcurve(
-            matched.loc[object_id, "sources"], object_id=object_id, aperture=aperture, diff_prefix=diff_prefix
+            matched.loc[object_id, "sources"], object_id=object_id, aperture=aperture, diff_prefix=diff_prefix,
+            flux_column=flux_column,
         )
         if outdir is None:
             results.append(fig)
@@ -157,5 +188,85 @@ def plot_lightcurves(
             path = outdir / f"{object_id}.png"
             fig.savefig(path, dpi=dpi)
             plt.close(fig)
+            SNLogger.info(f"Light curve saved to {path}")
             results.append(path)
     return results
+
+
+def plot_lightcurves_from_file(
+    catalog_path, output_dir="lightcurves", object_id=None, aperture="r3", diff_prefix=DIFF_PREFIX, dpi=100,
+    flux_column=None,
+):
+    """Save light-curve plots for one object or all objects in a nested Parquet catalog.
+
+    Parameters
+    ----------
+    catalog_path : str or pathlib.Path
+        Nested matched or candidate catalog with an ``object_id`` column and ``sources``.
+    output_dir : str or pathlib.Path
+        Directory for the PNG files, named ``<object_id>.png``.
+    object_id : str, optional
+        Plot only this object. If omitted, plot every object.
+    aperture : str
+        Aperture suffix for the flux columns, e.g. ``r3``.
+    diff_prefix : str
+        Prefix of the difference-image flux columns, e.g. ``simple_diff`` or ``score``.
+    dpi : int
+        Output resolution in dots per inch.
+    flux_column : str, optional
+        Exact difference-flux column; overrides `aperture` and `diff_prefix`.
+        An accompanying ``<flux_column>_err`` column is used if present.
+
+    Returns
+    -------
+    list of pathlib.Path
+        Paths to the written plots.
+
+    Raises
+    ------
+    KeyError
+        If the requested object ID or required source columns do not exist.
+    ValueError
+        If an object ID cannot safely be used as a filename.
+    """
+    from sidecar.match_catalogs import read_nested_catalog
+
+    matched = read_nested_catalog(catalog_path)
+    if not matched.index.is_unique:
+        raise ValueError(f"Object IDs are not unique in {catalog_path}")
+    if object_id is not None and object_id not in matched.index:
+        raise KeyError(f"Object ID {object_id!r} not found in {catalog_path}")
+    ids = [object_id] if object_id is not None else list(matched.index)
+    for identifier in ids:
+        if not isinstance(identifier, str) or identifier in ("", ".", "..") or Path(identifier).name != identifier:
+            raise ValueError(f"Object ID cannot be used as a filename: {identifier!r}")
+    paths = plot_lightcurves(
+        matched, object_ids=ids, max_objects=None, outdir=output_dir, aperture=aperture,
+        diff_prefix=diff_prefix, dpi=dpi, flux_column=flux_column,
+    )
+    return paths
+
+
+def main(argv=None):
+    """Plot one or all objects from a nested Parquet catalog."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("catalog", help="Nested matched or candidate Parquet catalog")
+    parser.add_argument("--object-id", help="Object ID to plot; omit to plot all objects")
+    parser.add_argument("-o", "--output-dir", default="lightcurves", help="Output directory (default: %(default)s)")
+    parser.add_argument("--aperture", default="r3", help="Aperture suffix (default: %(default)s)")
+    parser.add_argument("--diff-prefix", default=DIFF_PREFIX, help="Difference product prefix (default: %(default)s)")
+    parser.add_argument(
+        "--flux-column", help="Exact difference-flux column; overrides --aperture and --diff-prefix."
+    )
+    parser.add_argument("--dpi", type=int, default=100, help="PNG resolution (default: %(default)s)")
+    args = parser.parse_args(argv)
+    if args.dpi <= 0:
+        parser.error("--dpi must be positive")
+    plot_lightcurves_from_file(
+        args.catalog, args.output_dir, args.object_id, aperture=args.aperture,
+        diff_prefix=args.diff_prefix, dpi=args.dpi, flux_column=args.flux_column,
+    )
+
+
+if __name__ == "__main__":
+    main()
