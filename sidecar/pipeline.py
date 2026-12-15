@@ -180,6 +180,8 @@ class Detection:
         max_peak_centroid_distance=None,
         path_identity=False,
         input_base_path=None,
+        science_image_collection=None,
+        template_image_collection=None,
     ):
         util.validate_peak_centroid_distance(max_peak_centroid_distance)
         if output_format not in OUTPUT_FORMATS:
@@ -222,6 +224,12 @@ class Detection:
         )
 
         self.image_collection = image_collection
+        self.science_image_collection = (
+            image_collection if science_image_collection is None else science_image_collection
+        )
+        self.template_image_collection = (
+            image_collection if template_image_collection is None else template_image_collection
+        )
         self.path_identity = path_identity
         self.input_base_path = input_base_path
         self.output_format = output_format
@@ -584,12 +592,12 @@ class Detection:
         if science_image_path is not None:
             file_path["science_image_path"] = science_image_path
         else:
-            file_path["science_image_path"] = self.image_collection.get_image(**science_id).path
+            file_path["science_image_path"] = self.science_image_collection.get_image(**science_id).path
 
         if template_image_path is not None:
             file_path["template_image_path"] = template_image_path
         else:
-            file_path["template_image_path"] = self.image_collection.get_image(**template_id).path
+            file_path["template_image_path"] = self.template_image_collection.get_image(**template_id).path
 
         # subtraction
         file_path["simple_difference_image_path"] = Path(
@@ -806,6 +814,8 @@ class Detection:
         SNLogger.info("Processing subtraction")
         subtract = subtraction.Pipeline(
             image_collection=image_collection,
+            science_image_collection=self.science_image_collection,
+            template_image_collection=self.template_image_collection,
             science_band=science_band,
             science_observation_id=science_observation_id,
             science_sca=science_sca,
@@ -828,9 +838,6 @@ class Detection:
             keep_real_bogus_3ch_inputs=real_bogus and real_bogus_model == "3ch",
             **({"diff_pattern": file_path["full_output_dir"].name} if self.path_identity else {}),
         )
-        SNLogger.info("Finished subtraction")
-
-        SNLogger.info("Finding and measuring sources")
         # One star catalog serves both source selection for SFFT and rejecting candidates.
         gaia_mag_limit = self.detection_kwargs.get("gaia_mag_limit", subtraction.DEFAULT_GAIA_MAG_LIMIT)
         stars = None
@@ -847,11 +854,17 @@ class Detection:
 
         if not assume_subtraction_has_been_run:
             subtract.run()
+            SNLogger.info("Finished subtraction")
 
+        SNLogger.info("Finding and measuring sources")
         # Load files
         # Load from image collection
-        science_image = self.science_image = image_collection.get_image(path=file_path["science_image_path"])
-        template_image = self.template_image = image_collection.get_image(path=file_path["template_image_path"])
+        science_image = self.science_image = self.science_image_collection.get_image(
+            path=file_path["science_image_path"]
+        )
+        template_image = self.template_image = self.template_image_collection.get_image(
+            path=file_path["template_image_path"]
+        )
         # Load from file.  The difference and score images are stored as full paths
         difference_image = self.__class__.load_product_image(file_path["difference_image_path"])
         score_image = self.__class__.load_product_image(file_path["score_image_path"])
@@ -1121,10 +1134,10 @@ class Detection:
             f"| Template ID {template_id} "
         )
 
-        science_image = image_collection.get_image(
+        science_image = self.science_image_collection.get_image(
             **{"band": science_band, "observation_id": science_observation_id, "sca": science_sca},
         )
-        template_image = image_collection.get_image(
+        template_image = self.template_image_collection.get_image(
             **{"band": template_band, "observation_id": template_observation_id, "sca": template_sca},
         )
 
@@ -1280,7 +1293,7 @@ class Detection:
                 science_observation_id=science_observation_id,
                 science_sca=science_sca,
                 science_band=science_band,
-                image_collection=self.image_collection,
+                image_collection=self.science_image_collection,
                 diaobject_provenance_tag=self.config.value("photometry.sidecar.diaobject_provenance_tag"),
                 diaobject_process=self.config.value("photometry.sidecar.diaobject_process"),
                 threshold=self.config.value("photometry.sidecar.candidate.threshold"),
@@ -1325,7 +1338,17 @@ def main():
         type=str,
         help="Input file with data records.  It is an error to specify --data-records and --science-path.",
     )
-    parser.add_argument("--image-collection", "--ic", help="Collection of the images we're using", default="ou2024")
+    parser.add_argument(
+        "--image-collection", "--imagecollection", "--ic", help="Default collection for both images", default="ou2024"
+    )
+    parser.add_argument(
+        "--science-image-collection", "--science-imagecollection",
+        help="Science image collection; defaults to --image-collection.",
+    )
+    parser.add_argument(
+        "--template-image-collection", "--template-imagecollection",
+        help="Template image collection; defaults to --image-collection.",
+    )
     parser.add_argument("--image-subset", "--is", default=None, help="Image collection subset")
     parser.add_argument(
         "--base-path", type=str, default="", help='Base path for images.  Required for "manual_fits" image collection'
@@ -1783,12 +1806,22 @@ def main():
         )
         return
 
-    image_collection = ImageCollection.get_collection(
-        collection=args.image_collection,
-        provenance_tag=args.image_provenance_tag,
-        process=args.image_process,
-        base_path=args.base_path,
-    )
+    collections = {}
+
+    def get_collection(name):
+        if name not in collections:
+            use_provenance = name == "snpitdb" or name == args.image_collection
+            collections[name] = ImageCollection.get_collection(
+                collection=name,
+                provenance_tag=args.image_provenance_tag if use_provenance else None,
+                process=args.image_process if use_provenance else None,
+                base_path=args.base_path,
+            )
+        return collections[name]
+
+    science_collection = get_collection(args.science_image_collection or args.image_collection)
+    template_collection = get_collection(args.template_image_collection or args.image_collection)
+    image_collection = science_collection
 
     if args.data_records_path is not None:
         # A data_records_path can store a list of images to subtract
@@ -1796,6 +1829,8 @@ def main():
         # Check to see if we the data_records_path provided templates
         # If not, we will search for them
         if "template_observation_id" not in data_records.columns:
+            if template_collection is not science_collection:
+                parser.error("Automatic template discovery requires the science and template collections to match.")
             data_records = find_templates_for_observation_ids(
                 image_collection=image_collection,
                 science_observation_id=data_records["science_observation_id"],
@@ -1810,6 +1845,8 @@ def main():
         }])
     elif args.science_image_path is not None:
         # If the template_image path is not specified, then a template will be searched for.
+        if args.template_image_path is None and template_collection is not science_collection:
+            parser.error("Automatic template discovery requires the science and template collections to match.")
         data_records = make_data_records_from_image_path(
             image_collection=image_collection,
             science_image_path=args.science_image_path,
@@ -1819,6 +1856,8 @@ def main():
         # In principle the band is already specified by the observation_id,
         #   so we won't explicitly require it here.
         # If template values aren't specified, a template will be searched for.
+        if args.template_observation_id is None and template_collection is not science_collection:
+            parser.error("Automatic template discovery requires the science and template collections to match.")
         data_records = make_data_records_from_observation_id(
             image_collection=image_collection,
             science_observation_id=args.science_observation_id,
@@ -1860,6 +1899,8 @@ def main():
 
     detection = Detection(
         image_collection=image_collection,
+        science_image_collection=science_collection,
+        template_image_collection=template_collection,
         data_records=data_records,
         psf_type=args.psf_type,
         psf_size=args.psf_size,

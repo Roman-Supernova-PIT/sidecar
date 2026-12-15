@@ -659,12 +659,17 @@ class Pipeline:
         pre_smooth_sigma=None,
         keep_real_bogus_3ch_inputs=False,
         diff_pattern=None,
+        science_image_collection=None,
+        template_image_collection=None,
     ):
         """Subtraction pipeline object.  Initialize and then run to produce subtracted image.
 
         Parameters
         ----------
         image_collection: snappl.image.ImageCollection
+            Default collection, used for either image without an override.
+        science_image_collection, template_image_collection: snappl.image.ImageCollection, optional
+            Per-image collection overrides. Each defaults to ``image_collection``.
         science_band: str
         science_observation_id: str
         science_sca: int
@@ -727,20 +732,22 @@ class Pipeline:
         self.out_dir = Path(out_dir)
         self.temp_dir = Path(temp_dir) if temp_dir is not None else self.out_dir
         self.save_debug_products = save_debug_products
+        science_collection = image_collection if science_image_collection is None else science_image_collection
+        template_collection = image_collection if template_image_collection is None else template_image_collection
 
         # science_image and template_image contains the data_ids of images and paths of temporary files:
         #   (sky subtracted images, detection masks, psfs)
         if science_image_path is not None:
-            self.science_image = image_collection.get_image(path=science_image_path)
+            self.science_image = science_collection.get_image(path=science_image_path)
         else:
-            self.science_image = image_collection.get_image(
+            self.science_image = science_collection.get_image(
                 **{"band": science_band, "observation_id": science_observation_id, "sca": science_sca},
             )
 
         if template_image_path is not None:
-            self.template_image = image_collection.get_image(path=template_image_path)
+            self.template_image = template_collection.get_image(path=template_image_path)
         else:
-            self.template_image = image_collection.get_image(
+            self.template_image = template_collection.get_image(
                 **{"band": template_band, "observation_id": template_observation_id, "sca": template_sca},
             )
 

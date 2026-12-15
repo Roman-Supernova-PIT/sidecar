@@ -182,6 +182,22 @@ remains the default. Truth matching and database saving are not supported in thi
 changes identification and naming: the image reader, PSF, and subtraction must still support
 the inputs. In particular, Roman L3 skycell mosaics are not yet supported by `manual_rdm`.
 
+The science and template readers can be chosen independently using
+`--science-image-collection` and `--template-image-collection`; either defaults to
+`--image-collection`. For example:
+
+```
+python -m sidecar.pipeline --path-identity --base-path /data \
+    --science-image-collection manual_rdm --science-path science_cal.asdf \
+    --template-image-collection manual_rdm_mosaic --template-path template_coadd.asdf
+```
+
+Both collections use `--base-path` for relative paths; absolute paths retain their
+usual meaning. Automatic template discovery requires the collections to match.
+The mosaic reader requires a genuine Roman `MosaicModel`, not an arbitrary ASDF
+file. Different readers do not by themselves guarantee compatible flux units,
+PSFs, or overlapping WCS footprints.
+
 When using a mosaic-capable reader that exposes `no_coverage_mask`, subtraction
 excludes missing coverage from background estimation and records the union of
 science and projected template gaps in the `NO_COVERAGE` FITS extension of
